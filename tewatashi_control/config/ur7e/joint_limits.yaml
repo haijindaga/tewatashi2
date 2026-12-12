@@ -3,17 +3,17 @@
 # Copied from ur_description 2.10.0 (config/ur7e/joint_limits.yaml, BSD-3-Clause)
 # and NARROWED on purpose:
 #   - shoulder_pan, shoulder_lift, wrist_1, wrist_2, wrist_3: a 360 deg window
-#     centred on this cell's home pose [-90, -90, -90, -90, 90, -180] deg
+#     centred on a fixed reference [-90, -90, -90, -90, 90, -180] deg
 #     (the real joints allow +-360 deg). This follows the practice in UR's own
 #     configuration of artificially halving a joint range to avoid planning
 #     problems (see the elbow_joint comment below). Centring the window on
-#     home is this project's choice: at most half a turn either way from home,
+#     this reference limits rotation relative to the reference,
 #     so the wrist cannot wind the camera cable by a full turn.
 #   - elbow_joint: unchanged (+-180 deg, already limited by UR).
 # Keep tewatashi_moveit_config/config/joint_limits.yaml and
 # tewatashi_task/motion.py (JOINT_LIMITS) in sync.
 #
-# NOTE: before starting the real robot, move it (pendant) into these ranges (near home),
+# NOTE: before starting the real robot, move it (pendant) into these ranges,
 # otherwise MoveIt reports the start state as out of bounds.
 #
 # Joints limits

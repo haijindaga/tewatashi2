@@ -2,7 +2,7 @@
 # Poses: joint angles in RADIANS, written as decimals (-1.5708, not -90 / -2).
 #   order: shoulder_pan, shoulder_lift, elbow, wrist_1, wrist_2, wrist_3
 #   The operator panel's "task.yaml 形式でコピー" button prints this format.
-#   Allowed range: home +-180 deg per joint (tewatashi_task/motion.py).
+#   Allowed range: fixed joint limits (tewatashi_task/motion.py).
 tewatashi_task:
   ros__parameters:
     # Always set explicitly; must be in (0, 0.3]. 0.1 = MoveIt Setup Assistant default.
@@ -27,12 +27,9 @@ tewatashi_task:
     # Object to segment. Can be changed while running:
     #   ros2 param set /tewatashi_task target_object mug
     target_object: mug
-    pose_names: [home, observe]
+    pose_names: [home]
     pose:
-      # Lab base pose [-90, -90, -90, -90, 90, -180] deg (= SRDF group_state 'home').
-      # Tool points down, flange ~0.49 m out to the side of the table, ~0.49 m
-      # above the base (UR7e DH parameters).
-      home: [-1.5708, -1.5708, -1.5708, -1.5708, 1.5708, -3.14159]
+      # Start and manual return share the observation pose. Keep SRDF home in sync.
       # Taught in the lab [-0.56, -90.21, -90.45, -90.76, 90.09, -180.73] deg:
       # camera above the table centre, 0.38 m above the table, looking down.
-      observe: [-0.0097, -1.5744, -1.5786, -1.5841, 1.5723, -3.1542]
+      home: [-0.0097, -1.5744, -1.5786, -1.5841, 1.5723, -3.1542]

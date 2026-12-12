@@ -15,14 +15,14 @@
         <chain base_link="base_link" tip_link="tool0"/>
     </group>
 
-    <!-- Lab base pose [-90, -90, -90, -90, 90, -180] deg (same as task.yaml) -->
+    <!-- Observation and standby pose matches pose.home in task.yaml -->
     <group_state name="home" group="ur_arm">
-        <joint name="shoulder_pan_joint" value="-1.5708"/>
-        <joint name="shoulder_lift_joint" value="-1.5708"/>
-        <joint name="elbow_joint" value="-1.5708"/>
-        <joint name="wrist_1_joint" value="-1.5708"/>
-        <joint name="wrist_2_joint" value="1.5708"/>
-        <joint name="wrist_3_joint" value="-3.14159"/>
+        <joint name="shoulder_pan_joint" value="-0.0097"/>
+        <joint name="shoulder_lift_joint" value="-1.5744"/>
+        <joint name="elbow_joint" value="-1.5786"/>
+        <joint name="wrist_1_joint" value="-1.5841"/>
+        <joint name="wrist_2_joint" value="1.5723"/>
+        <joint name="wrist_3_joint" value="-3.1542"/>
     </group_state>
 
     <!-- UR arm (from ur_moveit_config) -->

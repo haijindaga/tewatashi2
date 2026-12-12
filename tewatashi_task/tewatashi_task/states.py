@@ -35,12 +35,12 @@ class MoveToPose(State):
             joints = ctx.pose(self._pose_name)
             ctx.log(f"{self._pose_name} への軌道を計画中")
             trajectory = ctx.motion.plan_to_joints(
-                joints, skip_if_reached=self._pose_name == "observe"
+                joints, skip_if_reached=self._pose_name == "home"
             )
             if trajectory is None:
                 if self.is_canceled():
                     return CANCELED
-                ctx.log("観察姿勢にいるため移動を省略します")
+                ctx.log("初期位置（観察姿勢）にいるため移動を省略します")
                 return SUCCEEDED
             t = trajectory.points[-1].time_from_start
             seconds = t.sec + t.nanosec * 1e-9

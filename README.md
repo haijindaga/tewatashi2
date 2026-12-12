@@ -30,7 +30,7 @@ source install/setup.bash
 ros2 launch tewatashi_bringup bringup.launch.py use_fake_hardware:=true use_camera:=false use_perception:=false
 ```
 
-起動時に home の承認待ちにならないことを確認します。スタート後は observe へ直接移動し、画像の待機が終わったらその場で終了します。
+起動時に home の承認待ちにならないことを確認します。スタート後は home へ直接移動し、画像の待機が終わったらその場で終了します。
 再度スタートし、姿勢が許容範囲内なら移動を省略することを確認します。
 
 ### 録画による認識
@@ -56,7 +56,7 @@ ros2 launch tewatashi_bringup replay.launch.py bag:="$HOME/bagstest/miginaname" 
 |---|---|
 | `tewatashi_description` | セル（机・UR7e・グリッパ外形・カメラ外形）の URDF と表示用 launch |
 | `tewatashi_control` | ur_robot_driver を包む起動 launch。関節範囲を狭めた `joint_limits.yaml` |
-| `tewatashi_moveit_config` | MoveIt 設定（OMPL / Pilz / CHOMP）。手動移動用の名前付き姿勢 `home` |
+| `tewatashi_moveit_config` | MoveIt 設定（OMPL / Pilz / CHOMP）。初期位置と観察に使う名前付き姿勢 `home` |
 | `tewatashi_task` | 常駐するタスクノード（YASMIN の状態機械）と操作パネル（Web） |
 | `tewatashi_perception` | 認識ノード：SAM3（切り出し）、物体の点群（深度＋マスク）、GraspGenX（把持候補）。SAM3 と GraspGenX のクライアントは専用の venv の Python で動く |
 | `tewatashi_interfaces` | タスクと認識ノードの間のサービス定義 |
@@ -119,13 +119,13 @@ ros2 launch tewatashi_bringup bringup.launch.py          # 模擬ハードウェ
 ドライバ・MoveIt・RViz・タスクノード・状態機械ビューア・操作パネルが立ち上がり、
 ブラウザで操作パネル（http://127.0.0.1:8080）が開きます。
 
-1. 起動時は現在の姿勢で待機します。「スタート」で観察姿勢（observe）への軌道を計画します。
+1. 起動時は現在の姿勢で待機します。「スタート」で観察姿勢（home）への軌道を計画します。
 2. RViz で軌道を確認し「この動作を実行」を押します。静止判定後、全関節の差が各 0.001 rad 以下なら移動を省略します。
-3. 画像取得 → 切り出し → 把持候補生成の後は観察姿勢で待機します。カメラなしの場合も自動で home に戻りません。
-4. 「手動で home へ」は従来の別姿勢への移動です。停止は「停止」または Esc キーです。
+3. 画像取得 → 切り出し → 把持候補生成の後は観察姿勢で待機します。カメラなしの場合も追加の移動はありません。
+4. 「初期位置へ」でも観察姿勢に戻れます。停止は「停止」または Esc キーです。
 5. 終わるときはターミナルで Ctrl+C
 
-姿勢（home・観察姿勢）は `tewatashi_task/config/task.yaml` に **ラジアンの小数** で書きます（-90° → `-1.5708`）。
+初期位置と観察姿勢は共通です。MoveIt の名前付き姿勢 `home`（SRDF）も同じ値に保ちます。タスク用の `pose.home` は `tewatashi_task/config/task.yaml` に **ラジアンの小数** で書きます（-90° → `-1.5708`）。
 パネルの「task.yaml 形式でコピー」で今の関節角度をこの形式で写せます。
 
 パネル右側は YASMIN の状態機械ビューア（いまどの段階か）です。
@@ -300,7 +300,7 @@ ros2 launch tewatashi_bringup replay.launch.py bag:=$HOME/bagstest/desk_scene_02
 
 | 対策 | 場所 | 出典・根拠 |
 |---|---|---|
-| 関節範囲を home ±180° に制限（home = [-90, -90, -90, -90, 90, -180]°。肘は UR 標準の ±180°） | `tewatashi_control/config/ur7e/joint_limits.yaml`、`tewatashi_moveit_config/config/joint_limits.yaml`、`motion.py` の `JOINT_LIMITS`（3 か所をそろえる） | UR 標準は肘以外 ±360°。home から半回転以上回さない（カメラケーブルの巻き込み防止）ための本プロジェクトの選択。起動前にペンダントで home 付近に動かしておく |
+| 関節範囲を固定基準 ±180° に制限（基準 = [-90, -90, -90, -90, 90, -180]°。肘は UR 標準の ±180°） | `tewatashi_control/config/ur7e/joint_limits.yaml`、`tewatashi_moveit_config/config/joint_limits.yaml`、`motion.py` の `JOINT_LIMITS`（3 か所をそろえる） | UR 標準は肘以外 ±360°。固定基準から半回転以上回さない（カメラケーブルの巻き込み防止）ための本プロジェクトの選択。初期位置の変更に合わせて関節範囲は変更しない |
 | 速度・加速度 10% | `tewatashi_moveit_config/config/joint_limits.yaml` | MoveIt Setup Assistant の既定値 |
 | 机・グリッパ・カメラを衝突モデルに入れる | `tewatashi_description/urdf/tewatashi_cell_macro.xacro` | UR 公式チュートリアル（my_robot_cell） |
 | 起動既定は模擬ハードウェア | `tewatashi_control/launch/start_robot.launch.py` | 本プロジェクトの選択 |
@@ -323,7 +323,7 @@ ros2 launch tewatashi_bringup replay.launch.py bag:=$HOME/bagstest/desk_scene_02
 - [ ] フランジから閉じた指先までの長さ（今は推定 0.245 m。定規で確認して `tcp_offset_z` とグリッパ外形を直す）
 - [ ] フランジから指先中心までの距離（`tcp_offset_z`、2F-85 単体なら約 0.174 m＋カップリング）
 - [x] カメラ取付位置・向き（`camera_mount_xyz`, `camera_mount_rpy`）→ ハンドアイ校正の結果を反映済み（フランジ→カメラ 76 mm、定規と一致）
-- [x] 観察姿勢 `observe` は研究室で教示済み（`tewatashi_task/config/task.yaml`）
+- [x] 観察姿勢 `home` は研究室で教示済み（`tewatashi_task/config/task.yaml`）
 
 ロボット・PC 側：
 

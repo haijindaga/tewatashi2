@@ -4,7 +4,7 @@ Started once (from tewatashi_bringup) and then driven by the operator:
 
   ~/start   std_srvs/Trigger  run the task state machine from the beginning
   ~/stop    std_srvs/Trigger  cancel the running state machine and stop the arm
-  ~/home    std_srvs/Trigger  move to the 'home' pose (only when idle)
+  ~/home    std_srvs/Trigger  return to the observation pose (only when idle)
   ~/perceive std_srvs/Trigger capture -> SAM3 -> grasp candidates, no motion
                               (also usable with rosbag replay)
   ~/approve std_srvs/Trigger  approve the motion that is waiting
@@ -42,8 +42,7 @@ from tewatashi_task.motion import Motion, MotionError
 
 # Same values as config/task.yaml (used only if the yaml is not loaded).
 DEFAULT_POSES = {
-    "home": [-1.5708, -1.5708, -1.5708, -1.5708, 1.5708, -3.14159],
-    "observe": [-0.0097, -1.5744, -1.5786, -1.5841, 1.5723, -3.1542],
+    "home": [-0.0097, -1.5744, -1.5786, -1.5841, 1.5723, -3.1542],
 }
 from isaac_ros_graspgenx_interfaces.action import GenerateGrasps
 from tewatashi_interfaces.srv import Segment
@@ -168,7 +167,7 @@ class TaskNode(Node):
         self.declare_parameter("grasp.confidence_threshold", -1.0)
         self.declare_parameter("grasp.top_k", 100)
         self.declare_parameter("target_object", "hammer")
-        self.declare_parameter("pose_names", ["home", "observe"])
+        self.declare_parameter("pose_names", ["home"])
         # Poses are joint angles in RADIANS (task.yaml). Declared with dynamic
         # typing so that an integer list does not kill the node; the values are
         # checked in _read_poses() and again before every plan.
@@ -276,7 +275,7 @@ class TaskNode(Node):
     def _build_task_sm(self, topics):
         sm = StateMachine(outcomes=[DONE, FAILED, CANCELED])
         sm.add_state(
-            "GO_OBSERVE", MoveToPose(self.ctx, "observe"),
+            "GO_HOME", MoveToPose(self.ctx, "home"),
             transitions={SUCCEEDED: "CAPTURE", ABORTED: FAILED, CANCELED: CANCELED},
         )
         sm.add_state(
@@ -404,7 +403,7 @@ class TaskNode(Node):
         self.motion.stop()
         if sm is not None:
             sm.cancel_state_machine()
-            self.add_log("停止しました。やり直すときは「初期位置へ」→「スタート」")
+            self.add_log("停止しました。やり直すときは、周囲と現在の姿勢を確認して「スタート」")
             res.message = "停止しました"
         else:
             res.message = "実行中のものはありません（念のため停止指令は送りました）"

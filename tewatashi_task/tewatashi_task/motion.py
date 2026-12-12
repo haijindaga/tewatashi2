@@ -39,8 +39,8 @@ UR_JOINTS = [
 MAX_SCALING = 0.3
 
 # Position limits (rad). Must match both joint_limits.yaml files.
-# Rule: home pose +-180 deg for every joint (elbow: UR's own +-180 deg).
-# home = [-90, -90, -90, -90, 90, -180] deg.
+# Rule: fixed reference +-180 deg for every joint (elbow: UR's own +-180 deg).
+# reference = [-90, -90, -90, -90, 90, -180] deg.
 JOINT_LIMITS = {
     "shoulder_pan_joint": (-4.71239, 1.57080),
     "shoulder_lift_joint": (-4.71239, 1.57080),
@@ -122,7 +122,7 @@ class Motion:
         if bad:
             raise MotionError(
                 "現在の姿勢が関節範囲外: " + ", ".join(bad)
-                + "。ティーチペンダントで範囲内（home 付近）に動かしてください"
+                + "。ティーチペンダントで範囲内に動かしてください"
             )
 
         # Compare unwrapped angles after checking both sets of joint limits.

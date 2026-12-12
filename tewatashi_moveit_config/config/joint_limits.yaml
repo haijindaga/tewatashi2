@@ -8,8 +8,8 @@ default_acceleration_scaling_factor: 0.1
 
 # Acceleration limits: 5.0 rad/s^2, same as ur_moveit_config and the tutorial
 # (UR does not publish acceleration limits; MoveIt needs them).
-# Position limits: home pose +-180 deg for each joint (elbow: UR's +-180 deg),
-# home = [-90, -90, -90, -90, 90, -180] deg. Identical to
+# Position limits: fixed reference +-180 deg for each joint (elbow: UR's +-180 deg),
+# reference = [-90, -90, -90, -90, 90, -180] deg. Identical to
 # tewatashi_control/config/ur7e/joint_limits.yaml and JOINT_LIMITS in
 # tewatashi_task/motion.py (keep all three in sync).
 joint_limits:
