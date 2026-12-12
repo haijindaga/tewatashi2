@@ -110,8 +110,8 @@ class Motion:
         with self._lock:
             return self._last_joint_state
 
-    def plan_to_joints(self, joint_positions):
-        """Plan a PTP motion. Returns a JointTrajectory or raises MotionError."""
+    def plan_to_joints(self, joint_positions, *, skip_if_reached=False):
+        """Plan a PTP motion. Return None only when an allowed skip matches all six joints."""
         if len(joint_positions) != len(UR_JOINTS):
             raise MotionError(f"expected {len(UR_JOINTS)} joint values, got {len(joint_positions)}")
         bad = limit_violations(UR_JOINTS, joint_positions)
@@ -124,6 +124,12 @@ class Motion:
                 "現在の姿勢が関節範囲外: " + ", ".join(bad)
                 + "。ティーチペンダントで範囲内（home 付近）に動かしてください"
             )
+
+        # Compare unwrapped angles after checking both sets of joint limits.
+        if skip_if_reached and all(
+            abs(actual - target) <= 0.001 for actual, target in zip(start, joint_positions)
+        ):
+            return None
 
         trajectory = self._moveit2.plan(
             joint_positions=list(joint_positions),

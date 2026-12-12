@@ -10,8 +10,8 @@ tewatashi_task:
     acceleration_scaling: 0.1
     # Ask the operator before every motion. Forced to true on real hardware.
     require_approval: true
-    # Plan a motion to 'home' right after start-up (still waits for approval).
-    home_on_startup: true
+    # Stay idle until Start. Manual home remains available.
+    home_on_startup: false
     image_topic: /camera/camera/color/image_raw
     # Depth registered to the colour image (for the object point cloud).
     depth_topic: /camera/camera/aligned_depth_to_color/image_raw

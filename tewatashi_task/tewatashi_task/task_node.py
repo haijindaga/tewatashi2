@@ -153,7 +153,7 @@ class TaskNode(Node):
         self.declare_parameter("velocity_scaling", 0.1)
         self.declare_parameter("acceleration_scaling", 0.1)
         self.declare_parameter("require_approval", True)
-        self.declare_parameter("home_on_startup", True)
+        self.declare_parameter("home_on_startup", False)
         self.declare_parameter("image_topic", "/camera/camera/color/image_raw")
         # How long CAPTURE waits for an image (long in rosbag replay, where the
         # bag starts after the request).
@@ -276,32 +276,24 @@ class TaskNode(Node):
     def _build_task_sm(self, topics):
         sm = StateMachine(outcomes=[DONE, FAILED, CANCELED])
         sm.add_state(
-            "GO_HOME", MoveToPose(self.ctx, "home"),
-            transitions={SUCCEEDED: "GO_OBSERVE", ABORTED: FAILED, CANCELED: CANCELED},
-        )
-        sm.add_state(
             "GO_OBSERVE", MoveToPose(self.ctx, "observe"),
             transitions={SUCCEEDED: "CAPTURE", ABORTED: FAILED, CANCELED: CANCELED},
         )
         sm.add_state(
             "CAPTURE", CaptureImage(self.ctx, *topics),
-            transitions={SUCCEEDED: "SEGMENT", NO_CAMERA: "RETURN_HOME", CANCELED: CANCELED},
+            transitions={SUCCEEDED: "SEGMENT", NO_CAMERA: DONE, CANCELED: CANCELED},
         )
         sm.add_state(
             "SEGMENT", SegmentObject(self.ctx),
-            transitions={SUCCEEDED: "GRASPS", NOT_FOUND: "RETURN_HOME",
-                         ABORTED: "RETURN_HOME", CANCELED: CANCELED},
+            transitions={SUCCEEDED: "GRASPS", NOT_FOUND: DONE,
+                         ABORTED: FAILED, CANCELED: CANCELED},
         )
         # Part estimation, grasp selection, decision (carry directly / place
         # and regrasp) and handover states will be inserted after GRASPS.
         sm.add_state(
             "GRASPS", GenerateGraspCandidates(self.ctx),
-            transitions={SUCCEEDED: "RETURN_HOME", NOT_FOUND: "RETURN_HOME",
-                         ABORTED: "RETURN_HOME", CANCELED: CANCELED},
-        )
-        sm.add_state(
-            "RETURN_HOME", MoveToPose(self.ctx, "home"),
-            transitions={SUCCEEDED: DONE, ABORTED: FAILED, CANCELED: CANCELED},
+            transitions={SUCCEEDED: DONE, NOT_FOUND: DONE,
+                         ABORTED: FAILED, CANCELED: CANCELED},
         )
         sm.set_sigint_handler(False)
         return sm

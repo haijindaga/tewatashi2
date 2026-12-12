@@ -4,3 +4,39 @@ log/
 __pycache__/
 *.pyc
 .vscode/
+
+# Lab-specific calibration and local overrides
+lab_calibration.yaml
+*.calib
+config/local/
+
+# Recordings, point clouds and experimental data
+rosbags/
+bagstest/
+recordings/
+datasets/
+*.bag
+*.db3
+*.db3.zstd
+*.mcap
+*.mcap.zstd
+*.pcd
+*.ply
+
+# Model weights and Python environments
+checkpoints/
+*.pt
+*.pth
+*.safetensors
+*.onnx
+.venv/
+venv/
+venv_perception/
+
+# Local credentials (keep sanitized example files)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/

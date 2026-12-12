@@ -1,14 +1,54 @@
-# tewatashi1
+# tewatashi2
 
-UR7e（PolyScope 5）＋ Robotiq 2F-85 ＋ RealSense D435（グリッパ取付）で、
+UR7e（PolyScope 5）＋ Robotiq 2F-85 ＋ RealSense D435（手先固定）で、
 隠れた物体を取り出してから人に手渡す（R2H handover）実験を行うための ROS 2 Humble ワークスペース。
 
 構成は UR 公式チュートリアル
 [Universal_Robots_ROS2_Tutorials / my_robot_cell](https://github.com/UniversalRobots/Universal_Robots_ROS2_Tutorials)
 の作法に合わせています（description / control / moveit_config の 3 パッケージ構成）。
 
-> **現状：骨格のみ。** グリッパとカメラは「ぶつからないための仮の箱」で、まだ動きません。
-> 実測していない寸法は仮の値です（下の「研究室で測るもの」）。
+模擬アームの動作と、録画からの SAM3 切り出し・GraspGenX 把持候補生成までを変更前の環境で確認しました。
+グリッパとカメラの衝突形状は簡略モデルです。把持候補の選択、実際の把持、手渡しは未実装です。
+
+## 既存の研究用 PC での更新と確認
+
+旧ワークスペースを読み込んでいない新しい端末で実行します。初回公開後、ローカルの main が公開版の祖先なら次の手順で更新できます。
+ローカルに変更がある場合は保存し、履歴が分岐している場合は差分を確認してください。公開リポジトリの取得に個人ログインは不要です。
+
+```bash
+cd ~/projects/handover2_ws/src/tewatashi2 &&
+git pull --ff-only origin main &&
+cd ~/projects/handover2_ws &&
+source /opt/ros/humble/setup.bash &&
+colcon build --symlink-install &&
+source install/setup.bash
+```
+
+### 模擬動作
+
+```bash
+ros2 launch tewatashi_bringup bringup.launch.py use_fake_hardware:=true use_camera:=false use_perception:=false
+```
+
+起動時に home の承認待ちにならないことを確認します。スタート後は observe へ直接移動し、画像の待機が終わったらその場で終了します。
+再度スタートし、姿勢が許容範囲内なら移動を省略することを確認します。
+
+### 録画による認識
+
+模擬動作を Ctrl+C で終了してから、同じ端末で実行します。録画も関節角度を配信するため、模擬動作とは同時に起動しません。
+
+```bash
+ros2 launch tewatashi_bringup replay.launch.py bag:="$HOME/bagstest/miginaname" perception:=true
+```
+
+録画は一度だけ再生します。RViz の点群と把持候補、ログの `[PERCEIVE] 完了` を確認します。
+既存の起動設定は `~/projects/handover_ws/venv_perception/bin/python` と `~/GraspGenX` を参照します。
+旧環境のパッケージは変更しません。新規構築時は下記の専用 venv を作り、認識を使う起動コマンドに
+`perception_python:="$HOME/projects/handover2_ws/venv_perception/bin/python"` を追加します。
+
+校正原本はワークスペース直下の `calibration/` に保管します。個体校正を適用する場合は
+`kinematics_params_file:="$HOME/projects/handover2_ws/calibration/lab_calibration.yaml"` を指定します。
+ファイルを置くだけでは適用されません。
 
 ## パッケージ
 
@@ -16,7 +56,7 @@ UR7e（PolyScope 5）＋ Robotiq 2F-85 ＋ RealSense D435（グリッパ取付�
 |---|---|
 | `tewatashi_description` | セル（机・UR7e・グリッパ外形・カメラ外形）の URDF と表示用 launch |
 | `tewatashi_control` | ur_robot_driver を包む起動 launch。関節範囲を狭めた `joint_limits.yaml` |
-| `tewatashi_moveit_config` | MoveIt 設定（OMPL / Pilz / CHOMP）。初期姿勢 `home` |
+| `tewatashi_moveit_config` | MoveIt 設定（OMPL / Pilz / CHOMP）。手動移動用の名前付き姿勢 `home` |
 | `tewatashi_task` | 常駐するタスクノード（YASMIN の状態機械）と操作パネル（Web） |
 | `tewatashi_perception` | 認識ノード：SAM3（切り出し）、物体の点群（深度＋マスク）、GraspGenX（把持候補）。SAM3 と GraspGenX のクライアントは専用の venv の Python で動く |
 | `tewatashi_interfaces` | タスクと認識ノードの間のサービス定義 |
@@ -32,13 +72,13 @@ UR7e（PolyScope 5）＋ Robotiq 2F-85 ＋ RealSense D435（グリッパ取付�
 sudo apt update
 ```
 
-## ビルド
+## 新規環境のビルド
 
 ```bash
-mkdir -p ~/projects/handover_ws/src
-cd ~/projects/handover_ws/src
-git clone https://github.com/haijindaga/tewatashi1.git
-cd ~/projects/handover_ws
+mkdir -p ~/projects/handover2_ws/src
+cd ~/projects/handover2_ws/src
+git clone https://github.com/haijindaga/tewatashi2.git
+cd ~/projects/handover2_ws
 source /opt/ros/humble/setup.bash
 rosdep install --from-paths src --ignore-src -y
 colcon build --symlink-install
@@ -52,18 +92,18 @@ SAM3 などの深層学習ライブラリは ROS の apt / rosdep にないの�
 `--system-site-packages` 付きの venv を作って入れます（conda は使いません）。
 
 ```bash
-cd ~/projects/handover_ws
+cd ~/projects/handover2_ws
 python3 -m venv --system-site-packages venv_perception
 touch venv_perception/COLCON_IGNORE
 source venv_perception/bin/activate
 pip install "numpy<2" torch torchvision --index-url https://download.pytorch.org/whl/cu128
-pip install -r src/tewatashi1/tewatashi_perception/requirements.txt
+pip install -r src/tewatashi2/tewatashi_perception/requirements.txt
 deactivate
 ```
 
 - `numpy<2`：ROS Humble は NumPy 1 系前提
 - `pillow>=9.1`：Ubuntu 22.04 標準の Pillow 9.0 では transformers が動かない
-- SAM3 のモデル（facebook/sam3）は Hugging Face で利用申請とログイン（`hf auth login`）が必要
+- SAM3 のモデル（facebook/sam3）は 利用許諾が必要です。研究用 PC では個人アカウントにログインせず、許可されたモデルキャッシュを使います
 - 実測：SAM3（float32）1 枚で GPU ピーク 4.0 GB
 
 起動時は `bringup.launch.py` が venv の Python で `sam3_server` を立ち上げます
@@ -72,17 +112,17 @@ deactivate
 ## ふだんの使い方（1 コマンドで全部起動）
 
 ```bash
-source ~/projects/handover_ws/install/setup.bash
+source ~/projects/handover2_ws/install/setup.bash
 ros2 launch tewatashi_bringup bringup.launch.py          # 模擬ハードウェア
 ```
 
 ドライバ・MoveIt・RViz・タスクノード・状態機械ビューア・操作パネルが立ち上がり、
 ブラウザで操作パネル（http://127.0.0.1:8080）が開きます。
 
-1. 起動後、まず **初期位置（home）への軌道** が計画され、RViz に表示されて承認待ちになります
-2. パネルの「この動作を実行」で動く（確認せずに動くことはありません。模擬のときだけ確認を外せます）
-3. 「スタート」でタスク（home → 観察姿勢 → 画像取得 → 切り出し → home）を最初から実行
-4. おかしいと思ったら **「停止」（または Esc キー）**。やり直すときは「初期位置へ」→「スタート」
+1. 起動時は現在の姿勢で待機します。「スタート」で観察姿勢（observe）への軌道を計画します。
+2. RViz で軌道を確認し「この動作を実行」を押します。静止判定後、全関節の差が各 0.001 rad 以下なら移動を省略します。
+3. 画像取得 → 切り出し → 把持候補生成の後は観察姿勢で待機します。カメラなしの場合も自動で home に戻りません。
+4. 「手動で home へ」は従来の別姿勢への移動です。停止は「停止」または Esc キーです。
 5. 終わるときはターミナルで Ctrl+C
 
 姿勢（home・観察姿勢）は `tewatashi_task/config/task.yaml` に **ラジアンの小数** で書きます（-90° → `-1.5708`）。
@@ -128,7 +168,7 @@ ros2 launch tewatashi_description view_cell.launch.py
 
 ### 2. 模擬ハードウェアで MoveIt（実機なし）
 
-ターミナルを 3 つ使う（どれも最初に `source ~/projects/handover_ws/install/setup.bash`）。
+ターミナルを 3 つ使う（どれも最初に `source ~/projects/handover2_ws/install/setup.bash`）。
 
 ```bash
 # 1つ目：ドライバ（模擬）。use_fake_hardware は既定で true
@@ -170,8 +210,8 @@ Isaac ROS Grasping は ROS 2 Lyrical / Jetson 専用なので、推論部分は 
 
 ```bash
 # GraspGenX のクライアントに必要なもの（venv に入れる）
-~/projects/handover_ws/venv_perception/bin/pip install pyzmq==27.3.0 msgpack==1.2.4 msgpack-numpy==0.4.8
-cd ~/projects/handover_ws
+~/projects/handover2_ws/venv_perception/bin/pip install pyzmq==27.3.0 msgpack==1.2.4 msgpack-numpy==0.4.8
+cd ~/projects/handover2_ws
 rosdep install --from-paths src --ignore-src -y
 colcon build --symlink-install
 ```
@@ -204,13 +244,13 @@ easy_handeye2（eye-in-hand、OpenCV の Tsai 法など）と aruco_opencv の A
 
 ```bash
 sudo apt install ros-humble-aruco-opencv ros-humble-realsense2-camera
-cd ~/projects/handover_ws/src
+cd ~/projects/handover2_ws/src
 git clone https://github.com/marcoesposito1988/easy_handeye2.git
 git -C easy_handeye2 checkout 29bd50a   # 確認した版（2026-08-20）
-cd ~/projects/handover_ws
+cd ~/projects/handover2_ws
 rosdep install --from-paths src --ignore-src -y
 colcon build --symlink-install
-python3 tools/make_board_pdf.py -o handeye_board.pdf   # ボードの PDF（src/tewatashi1 で実行）
+python3 tools/make_board_pdf.py -o handeye_board.pdf   # ボードの PDF（src/tewatashi2 で実行）
 ```
 
 ボードは A4 横に**等倍（100 %）**で印刷し、平らな板に貼って、マーカー 1 個の黒い正方形を定規で測ります。
@@ -227,7 +267,7 @@ ros2 launch tewatashi_bringup handeye_calibrate.launch.py \
 結果を URDF の引数に変換：
 
 ```bash
-python3 ~/projects/handover_ws/src/tewatashi1/tools/handeye_to_urdf.py
+python3 ~/projects/handover2_ws/src/tewatashi2/tools/handeye_to_urdf.py
 ```
 
 ## 実機のカメラ画像を録って、家でシミュレーションに使う
@@ -236,7 +276,7 @@ python3 ~/projects/handover_ws/src/tewatashi1/tools/handeye_to_urdf.py
 観察姿勢は先に教示して `task.yaml` に入れておきます。録画にはスクリプトを使います（3 秒、zstd 圧縮で 1 シーン約 80 MB。圧縮なしだと約 300 MB）：
 
 ```bash
-~/projects/handover_ws/src/tewatashi1/tools/record_scene.sh mug_h000     # ~/bagstest/mug_h000 に保存
+~/projects/handover2_ws/src/tewatashi2/tools/record_scene.sh mug_h000     # ~/bagstest/mug_h000 に保存
 ```
 
 家では、録画を再生してロボットの姿勢・カメラ画像・点群を RViz で見ます（ロボットもドライバも MoveIt も不要）。
@@ -244,7 +284,7 @@ python3 ~/projects/handover_ws/src/tewatashi1/tools/handeye_to_urdf.py
 
 ```bash
 sudo apt install ros-humble-depth-image-proc   # 初回だけ（rosdep install でも入る）
-ros2 launch tewatashi_bringup replay.launch.py bag:=$HOME/bags/desk_scene_02
+ros2 launch tewatashi_bringup replay.launch.py bag:=$HOME/bagstest/desk_scene_02
 ```
 
 - 録画の時刻で再生し（`--clock`）、全ノードがその時刻を使う（`use_sim_time`）。ROS の録画再生の標準的なやり方
@@ -283,7 +323,7 @@ ros2 launch tewatashi_bringup replay.launch.py bag:=$HOME/bags/desk_scene_02
 - [ ] フランジから閉じた指先までの長さ（今は推定 0.245 m。定規で確認して `tcp_offset_z` とグリッパ外形を直す）
 - [ ] フランジから指先中心までの距離（`tcp_offset_z`、2F-85 単体なら約 0.174 m＋カップリング）
 - [x] カメラ取付位置・向き（`camera_mount_xyz`, `camera_mount_rpy`）→ ハンドアイ校正の結果を反映済み（フランジ→カメラ 76 mm、定規と一致）
-- [ ] 観察姿勢 `observe`（`tewatashi_task/config/task.yaml`、いまは計算で決めた仮の値）
+- [x] 観察姿勢 `observe` は研究室で教示済み（`tewatashi_task/config/task.yaml`）
 
 ロボット・PC 側：
 
