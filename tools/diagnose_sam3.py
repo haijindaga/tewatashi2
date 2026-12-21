@@ -5,6 +5,7 @@ transformers v5.20.2 image_processing_sam3.py post_process_instance_segmentation
 """
 import argparse
 import csv
+import json
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -56,19 +57,22 @@ def score_details(output):
             float(combined.max()), int(combined.argmax()))
 
 
-def evaluate(model, processor, device, image, cached, dest, original):
+def evaluate(model, processor, device, image, cached, dest, original, prompts=PROMPTS, box=None):
     import torch
+    if box is not None and cached:
+        raise ValueError("Box prompts require the direct image processor")
+    options = {} if box is None else dict(input_boxes=[[box]], input_boxes_labels=[[1]])
     inputs = processor(images=image, return_tensors="pt").to(device)
     sizes = inputs["original_sizes"].tolist()
     with torch.inference_mode():
         if cached:
             vision = model.get_vision_features(pixel_values=inputs.pixel_values)
-        for index, prompt in enumerate(PROMPTS, 1):
+        for index, prompt in enumerate(prompts, 1):
             if cached:
                 tokens = processor(text=prompt, return_tensors="pt").to(device)
                 output = model(vision_embeds=vision, **tokens)
             else:
-                tokens = processor(images=image, text=prompt, return_tensors="pt").to(device)
+                tokens = processor(images=image, text=prompt, return_tensors="pt", **options).to(device)
                 output = model(**tokens)
             q, p, score, best = score_details(output)
             result = processor.post_process_instance_segmentation(
@@ -91,7 +95,7 @@ def evaluate(model, processor, device, image, cached, dest, original):
             if n:
                 union = result["masks"].bool().any(0).cpu().numpy()
                 Image.fromarray(union).save(dest / f"{stem}_union.png")
-            old = original.get(("text", prompt))
+            old = original.get(("box" if box is not None else "text", prompt))
             yield dict(prompt=prompt, stem=stem, input_ids=tokens["input_ids"][0].tolist(),
                        query_max=q, presence=p, max_score=score, count=n,
                        top_pixels=int(mask.sum()), union_pixels=int(union.sum()) if n else 0,
@@ -103,6 +107,11 @@ def render_comparisons(diagnostic):
     from PIL import ImageDraw, ImageFont
 
     methods = ("direct_fp32", "cached_fp32", "direct_fp16", "cached_fp16")
+    prompts = PROMPTS
+    manifest = diagnostic/"prompts.json"
+    if manifest.exists():
+        prompts = json.loads(manifest.read_text(encoding="utf-8"))
+        methods = ("direct_fp32", "box_fp32", "cached_fp32", "direct_fp16", "cached_fp16")
     with (diagnostic/"scores.csv").open(encoding="utf-8") as f:
         rows = {(r["bag"], r["method"], r["prompt"]): r for r in csv.DictReader(f)}
     if not rows:
@@ -132,7 +141,8 @@ def render_comparisons(diagnostic):
                 crop = (max(0, l-pad), max(0, t-pad), min(image.width, r+pad), min(image.height, b+pad))
 
         def render(view, filename):
-            board = Image.new("RGB", (1630, 164+230*len(PROMPTS)), "#101c2a")
+            left = 350 if "box_fp32" in methods else 250
+            board = Image.new("RGB", (left+345*len(methods), 164+230*len(prompts)), "#101c2a")
             draw = ImageDraw.Draw(board)
             draw.text((22, 15), f"SAM 3   /   {bag}", font=title, fill="white")
             for x, label, color in [(22, "Best detection", "#45e4ac"),
@@ -142,16 +152,18 @@ def render_comparisons(diagnostic):
             draw.text((960, 68), "Score cutoff > 0.5     |     n = detections", font=small, fill="white")
             draw.text((22, 114), "Text prompt", font=heading, fill="white")
             for col, method in enumerate(methods):
-                x = 250 + col*345
+                x = left + col*345
                 kind, precision = method.split("_")
-                draw.text((x, 114), f"{kind.title()}   /   {precision.upper()}", font=heading, fill="white")
-            for index, prompt in enumerate(PROMPTS, 1):
+                name = "Text + Box" if kind == "box" else kind.title()
+                draw.text((x, 114), f"{name}   /   {precision.upper()}", font=heading, fill="white")
+            for index, prompt in enumerate(prompts, 1):
                 y = 154 + (index-1)*230
-                draw.line((18, y, 1610, y), fill="#34485a")
+                draw.line((18, y, board.width-20, y), fill="#34485a")
                 draw.text((22, y+75), f"{index:02}", font=small, fill="#9aafc4")
-                draw.text((22, y+105), prompt, font=heading, fill="white")
+                face = heading if draw.textlength(prompt, font=heading) < left-32 else small
+                draw.text((22, y+105), prompt, font=face, fill="white")
                 for col, method in enumerate(methods):
-                    x = 250 + col*345
+                    x = left + col*345
                     row = rows.get((bag, method, prompt))
                     if row is None:
                         draw.text((x, y+100), "Not run", font=small, fill="#9aafc4")
@@ -201,6 +213,8 @@ def main():
     parser.add_argument("run", nargs="?", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--masks-only", action="store_true")
+    mode.add_argument("--all-prompts", action="store_true",
+                      help="use the original 10 prompts and repeat the original FP32 box condition")
     mode.add_argument("--comparison-only", action="store_true",
                       help="render saved diagnostic scores and masks without running SAM 3")
     args = parser.parse_args()
@@ -234,6 +248,11 @@ def main():
         raise SystemExit("CUDA required to reproduce the FP16 comparison")
     root_out = run / datetime.now().strftime("diagnostic-%Y%m%d-%H%M%S-%f")
     root_out.mkdir()
+    prompts = PROMPTS
+    if args.all_prompts:
+        # Use the original list directly, including order and exact spelling.
+        from compare_sam3 import PROMPTS as prompts
+        (root_out/"prompts.json").write_text(json.dumps(prompts, indent=2), encoding="utf-8")
     print("Output", root_out, "transformers", transformers.__version__, "torch", torch.__version__)
     processor = Sam3Processor.from_pretrained("facebook/sam3", local_files_only=True)
     model = Sam3Model.from_pretrained("facebook/sam3", dtype=torch.float32, local_files_only=True)
@@ -245,12 +264,21 @@ def main():
             for folder, original in inputs.items():
                 with Image.open(folder/"rgb.png") as source:
                     image = source.convert("RGB")
-                for cached in (False, True):
-                    method = ("cached_" if cached else "direct_") + precision
+                cases = [("direct", None), ("cached", None)]
+                if args.all_prompts and precision == "fp32":
+                    # Reuse the exact reference box even if the current mask changes.
+                    box = json.loads((folder/"run.json").read_text(encoding="utf-8"))["box_xyxy"]
+                    if box is None:
+                        print(folder.name, "no original box; skipping box prompts")
+                    else:
+                        cases.append(("box", box))
+                for kind, box in cases:
+                    method = kind + "_" + precision
                     dest = root_out/folder.name/method
                     dest.mkdir(parents=True)
                     space_ids = None
-                    for measures in evaluate(model, processor, "cuda", image, cached, dest, original):
+                    for measures in evaluate(model, processor, "cuda", image, kind == "cached",
+                                             dest, original, prompts, box):
                         row = dict(bag=folder.name, method=method, **measures)
                         if writer is None:
                             writer = csv.DictWriter(f, fieldnames=list(row))
