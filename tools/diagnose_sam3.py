@@ -98,12 +98,122 @@ def evaluate(model, processor, device, image, cached, dest, original):
                        iou_saved=iou(old, mask) if old is not None else None)
 
 
+def render_comparisons(diagnostic):
+    """Rebuild a sheet per view from the original RGB and existing diagnostic masks."""
+    from PIL import ImageDraw, ImageFont
+
+    methods = ("direct_fp32", "cached_fp32", "direct_fp16", "cached_fp16")
+    with (diagnostic/"scores.csv").open(encoding="utf-8") as f:
+        rows = {(r["bag"], r["method"], r["prompt"]): r for r in csv.DictReader(f)}
+    if not rows:
+        raise SystemExit(f"No completed prompts in {diagnostic}")
+
+    def font(size):
+        try:
+            return ImageFont.truetype("DejaVuSans.ttf", size)
+        except OSError:
+            return ImageFont.load_default()
+
+    title, heading, small = font(27), font(21), font(16)
+    for bag in sorted({key[0] for key in rows}):
+        if Path(bag).name != bag or bag in ("", ".", ".."):
+            raise ValueError("invalid bag name")
+        source = diagnostic.parent/bag
+        with Image.open(source/"rgb.png") as img:
+            image = img.convert("RGB")
+        full = (0, 0, *image.size)
+        crop = full
+        if (source/"text_01.png").is_file():
+            with Image.open(source/"text_01.png") as mug:
+                bounds = mug.getbbox()
+            if bounds:
+                l, t, r, b = bounds
+                pad = max(20, max(r-l, b-t)//4)
+                crop = (max(0, l-pad), max(0, t-pad), min(image.width, r+pad), min(image.height, b+pad))
+
+        def render(view, filename):
+            board = Image.new("RGB", (1630, 164+230*len(PROMPTS)), "#101c2a")
+            draw = ImageDraw.Draw(board)
+            draw.text((22, 15), f"SAM 3   /   {bag}", font=title, fill="white")
+            for x, label, color in [(22, "Best detection", "#45e4ac"),
+                                    (230, "Additional detections", "#72baff"),
+                                    (509, "Below threshold (not detected)", "#ffbd62")]:
+                draw.text((x, 68), label, font=small, fill=color)
+            draw.text((960, 68), "Score cutoff > 0.5     |     n = detections", font=small, fill="white")
+            draw.text((22, 114), "Text prompt", font=heading, fill="white")
+            for col, method in enumerate(methods):
+                x = 250 + col*345
+                kind, precision = method.split("_")
+                draw.text((x, 114), f"{kind.title()}   /   {precision.upper()}", font=heading, fill="white")
+            for index, prompt in enumerate(PROMPTS, 1):
+                y = 154 + (index-1)*230
+                draw.line((18, y, 1610, y), fill="#34485a")
+                draw.text((22, y+75), f"{index:02}", font=small, fill="#9aafc4")
+                draw.text((22, y+105), prompt, font=heading, fill="white")
+                for col, method in enumerate(methods):
+                    x = 250 + col*345
+                    row = rows.get((bag, method, prompt))
+                    if row is None:
+                        draw.text((x, y+100), "Not run", font=small, fill="#9aafc4")
+                        continue
+                    n = int(row["count"])
+                    stem = row["stem"]
+                    if Path(stem).name != stem:
+                        raise ValueError("invalid mask name")
+                    def read_mask(suffix):
+                        with Image.open(diagnostic/bag/method/f"{stem}_{suffix}.png") as m:
+                            if m.size != image.size:
+                                raise ValueError(f"RGB/mask size mismatch: {m.filename}")
+                            return m.convert("L")
+
+                    top = read_mask("detected" if n else "below_threshold")
+                    total = read_mask("union") if n > 1 else top
+                    tile = image.crop(view)
+                    color = "#45e4ac" if n else "#ffbd62"
+                    alpha = top.crop(view)
+                    if n > 1:
+                        from PIL import ImageChops
+                        extra = ImageChops.subtract(total.crop(view), alpha)
+                        tile.paste("#4298ff", (0, 0, *tile.size), extra.point(lambda v: v*.6))
+                    tile.paste(color, (0, 0, *tile.size), alpha.point(lambda v: v*.55))
+                    tile.thumbnail((326, 180))
+                    board.paste(tile, (x+(326-tile.width)//2, y+8+(180-tile.height)//2))
+                    note = ""
+                    if not top.getbbox():
+                        note = "   empty"
+                    if view != full and total.getbbox():
+                        l, t, r, b = total.getbbox()
+                        if l < view[0] or t < view[1] or r > view[2] or b > view[3]:
+                            note += "   cropped"
+                    label = f"{float(row['max_score']):.5f}    n={n}{note}"
+                    draw.text((x+6, y+196), label, font=small, fill=color)
+            out = diagnostic/bag/filename
+            board.save(out)
+            print("Saved", out)
+
+        render(crop, "comparison.png")
+        if crop != full:
+            render(full, "comparison_full.png")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", nargs="?", type=Path)
-    parser.add_argument("--masks-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--masks-only", action="store_true")
+    mode.add_argument("--comparison-only", action="store_true",
+                      help="render saved diagnostic scores and masks without running SAM 3")
     args = parser.parse_args()
     root = Path.home()/"sam3_comparisons"
+    if args.comparison_only:
+        base = args.run or root
+        pattern = "diagnostic-*/scores.csv" if args.run else "*/diagnostic-*/scores.csv"
+        scores = base/"scores.csv" if (base/"scores.csv").is_file() else max(
+            base.glob(pattern), key=lambda p: p.parent.name, default=None)
+        if scores is None:
+            raise SystemExit(f"No diagnostic scores.csv under {base}. Run diagnosis first.")
+        render_comparisons(scores.parent)
+        return
     run = args.run or max((d for d in root.iterdir() if list(d.glob("*/results.csv"))), default=None)
     if not run:
         raise SystemExit("No saved results found")
@@ -154,6 +264,7 @@ def main():
                         elif measures["prompt"] == "mug_body":
                             print("mug body vs mug_body: identical input_ids =",
                                   space_ids == measures["input_ids"], flush=True)
+    render_comparisons(root_out)
 
 
 if __name__ == "__main__":
