@@ -9,6 +9,7 @@ UR7e（PolyScope 5）＋ Robotiq 2F-85 ＋ RealSense D435（手先固定）で�
 
 模擬アームの動作と、録画からの SAM3 切り出し・GraspGenX 把持候補生成までを変更前の環境で確認しました。
 グリッパとカメラの衝突形状は簡略モデルです。把持候補の選択、実際の把持、手渡しは未実装です。
+2F-85 単体の手動操作は下記の URCap 用コマンドで行います。実機での動作は未確認です。
 
 ## 既存の研究用 PC での更新と確認
 
@@ -23,6 +24,111 @@ source /opt/ros/humble/setup.bash &&
 colcon build --symlink-install &&
 source install/setup.bash
 ```
+
+### Robotiq 2F-85 単体の通信確認と手動操作
+
+Robotiq URCap が管理するグリッパー 1 台を対象に、研究用 PC から TCP 63352 番へ接続します。
+URCap を使い続けるため、ツールのシリアルポートを直接占有するドライバは起動しません。
+上記のビルドと環境読み込み後に使えます。bringup、External Control、アームの動作は不要です。
+通常起動・FSM・録画再生からは呼びません。単独のコマンドなので、模擬起動中でも指定した実機に届き、
+Web パネルの承認・停止ボタンとは連動しません。
+
+まずペンダントで対象機の IP を照合します。次の操作は読み取り専用です。
+
+```bash
+read -rp 'UR controller IP: ' ROBOT_IP
+ros2 run tewatashi_task gripper status --ip "$ROBOT_IP"
+```
+
+- `POS` は現在位置、`PRE` は要求位置のエコー（0 が開側、255 が閉側。単位は mm ではありません）。
+- `STA=3` は有効化済み、`FLT=0` は異常なし。未有効なら周囲を確認した上でペンダント側で対処します。
+  有効化自体で指が動きます。このコマンドは自動有効化、リセット、校正を行いません。
+- `GTO=1` のとき `OBJ=0` は動作中、1 は開方向で接触、2 は閉方向で接触、3 は目標到達です。
+  接触だけでは物体保持の成功は判断できません。通信エラーや不明な応答の場合は開閉に進まないでください。
+
+**実機操作**　ロボットを静止させ、他の制御プログラムを止めます。物を持っていない状態で、
+指と周囲の可動域に人や障害物がなく、現場で停止できることを確認してください。
+同じ端末で必要な操作を 1 回ずつ実行し、毎回結果を確認します。初回は開く操作から始めます。
+
+```bash
+ros2 run tewatashi_task gripper open --ip "$ROBOT_IP" --execute
+```
+
+開いた位置と停止を確認後、空の状態で閉じる場合のみ実行します。
+
+```bash
+ros2 run tewatashi_task gripper close --ip "$ROBOT_IP" --execute
+```
+
+速度・力は試運転向けに最小の指令値（SPE 0、FOR 0）で固定しています。ゼロでも指は動き、力が出ます。
+終了コードは 0 が正常、2 が目標前の接触、1 が異常です。途中接触時に自動で開き直すことはありません。
+開閉中の Ctrl+C、異常、タイムアウトでは別接続で停止を試みます。手動停止要求は次のとおりです。
+
+```bash
+ros2 run tewatashi_task gripper stop --ip "$ROBOT_IP" --execute
+```
+
+停止要求（GTO 0）は非常停止ではありません。通信断では届かず、プロセス終了後も動く可能性があります。
+エラー時は現物を確認し、動作中の再実行は避けてください。
+
+### グリッパーのテスト（実機不要）
+
+リポジトリ直下から実行します。接続先はテスト専用のループバック TCP サーバーで、実機 IP は使いません。
+Humble を読み込むと、ランダムなテスト用 Action 名で ROS 2 の送受信・二重指令拒否・キャンセルも確認します。
+`rclpy` がない環境ではこの 1 件がスキップされます。
+
+```bash
+source /opt/ros/humble/setup.bash
+(cd tewatashi_task && ROS_LOCALHOST_ONLY=1 python3 -m unittest discover -s test -v)
+```
+
+### 任意起動の実機用 Action（ROS 2 Humble）
+
+単体テスト後、ペンダントで空のグリッパーを全開、全閉にし、それぞれ停止後の `status` の
+`POS` を記録します。過去の読み取り値を端点と仮定しません。
+次のサーバーは起動時には動かしませんが、起動後は Action の受信だけで実機が動きます。
+手動 CLI の開閉や別の制御系と併用せず、他のクライアントのない環境で起動してください。
+この端末と操作端末の両方を `ROS_LOCALHOST_ONLY=1` にします。
+
+```bash
+export ROS_LOCALHOST_ONLY=1
+read -rp 'UR controller IP: ' ROBOT_IP
+read -rp 'Empty gripper fully open POS: ' OPEN_POS
+read -rp 'Empty gripper fully closed POS: ' CLOSED_POS
+ros2 run tewatashi_task gripper_action --ip "$ROBOT_IP" \
+  --open-pos "$OPEN_POS" --closed-pos "$CLOSED_POS" --execute
+```
+
+別端末で同じワークスペースを読み込み、まず型とサーバー数だけ確認します。
+
+```bash
+export ROS_LOCALHOST_ONLY=1
+ros2 action info /tewatashi_gripper/gripper_cmd -t
+```
+
+- 型は [control_msgs/action/GripperCommand](https://github.com/ros-controls/control_msgs/blob/master/control_msgs/action/GripperCommand.action)。
+  このアダプタの `command.position` は指の間隔 **m**。0 が閉、0.085 が開です。
+  全開幅は `--width` で指定でき、端点間は線形近似です。実測精度は未検証です。
+  関節角 rad を指令するコントローラの設定は流用しないでください。
+- `command.max_effort` は 0（試運転用設定を使用）のみ受け付けます。力の実測値は取得できないため
+  `effort` は NaN です。目標前の接触は `stalled=true, reached_goal=false` で ABORTED とし、
+  把持成功とは判定しません。同時に受け付ける目標は 1 件です。
+- 空の状態で開く場合の明示的な指令例は
+  `ros2 action send_goal /tewatashi_gripper/gripper_cmd control_msgs/action/GripperCommand '{command: {position: 0.085, max_effort: 0.0}}' --feedback`。
+  `--width` を変更した場合は開く値も合わせます。中断には Action のキャンセルを使用します。
+  通信断や強制終了時の停止は保証されません。Web パネルの停止では止まりません。
+
+#### 設計の根拠
+
+[Robotiq 公式 ROS 2 ドライバ](https://github.com/robotiq/robotiq-ros) はシリアル接続の Modbus RTU 用です。
+本環境では既存の URCap とペンダント操作を維持するため、
+[ur_rtde の Option 3](https://sdurobotics.gitlab.io/ur_rtde/pages/core_concepts/guides/use_with_robotiq_gripper.html)
+を採用しました。[FZI の実装](https://github.com/fzi-forschungszentrum-informatik/robotiq_2f_urcap_adapter)
+は起動時に自動有効化・校正し、独自 Action 型を使います。ここでは POS/SPE/FOR/GTO の一括要求と
+PRE・OBJ の確認を参考にし、手動有効化、期限付き待機、キャンセル時の停止を小さな共通クライアントに実装しました。
+[2F マニュアル](https://assets.robotiq.com/website-assets/support_documents/document/2F-85_2F-140_Instruction_Manual_Gen_PDF_20190619.pdf)
+の状態定義を使います。GET が改行付きの ASCII 整数、SET が ack を返す単体構成を想定しています。
+実機の URCap 版で応答形式を確認してください。
 
 ### 模擬動作
 
@@ -327,7 +433,7 @@ ros2 launch tewatashi_bringup replay.launch.py bag:=$HOME/bagstest/desk_scene_02
 
 ロボット・PC 側：
 
-- [ ] Robotiq URCap が入っているか（グリッパドライバの選び方が変わる）
+- [ ] Robotiq URCap の版、63352 番での状態取得、単体の開閉と停止を確認
 - [ ] 有線 LAN と IP（PC とロボットを同じサブネットに）
 - [ ] External Control URCap とホスト IP の設定
 - [ ] `ros2 launch ur_calibration calibration_correction.launch.py` でキャリブレーションを取り出す

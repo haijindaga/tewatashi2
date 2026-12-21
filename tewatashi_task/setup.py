@@ -23,6 +23,8 @@ setup(
     entry_points={
         "console_scripts": [
             "task_node = tewatashi_task.task_node:main",
+            "gripper = tewatashi_task.gripper:main",
+            "gripper_action = tewatashi_task.gripper_action:main",
         ],
     },
 )
