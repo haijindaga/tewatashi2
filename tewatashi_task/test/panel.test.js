@@ -23,7 +23,7 @@ function panel(port) {
       constructor({name}) { this.name = name; }
       callService() { calls.push(this.name); }
     },
-    ServiceRequest: class {},
+    ServiceRequest: class { constructor(data) { events.request = data; } },
   };
   vm.runInNewContext(source, {
     ROSLIB, URLSearchParams, window: {location: {port}}, setTimeout() {},
@@ -69,4 +69,31 @@ test("normal panel retains approval, busy and stop controls", () => {
   events.connection();
   assert.ok(get("btn-start").disabled);
   assert.ok(get("btn-approve").disabled);
+});
+
+test("Next echoes the checkpoint once and redisplay never requests a new plan", () => {
+  const {events, get, calls, status} = panel("8082");
+  const step = {id: "trial-8", label: "SAM3"};
+  status("replay", {busy: true, step_mode: true, step});
+  assert.ok(get("chk-step").disabled);
+  assert.equal(get("btn-next").disabled, false);
+  assert.ok(get("btn-approve").disabled);
+  get("btn-next").onclick();
+  get("btn-next").onclick();
+  assert.equal(events.request.step_id, step.id);
+  status("replay", {busy: false, has_path: true});
+  assert.ok(get("btn-next").disabled);
+  assert.equal(get("btn-redisplay").disabled, false);
+  get("btn-redisplay").onclick();
+  assert.deepEqual(calls, ["/tewatashi_task/next", "/tewatashi_task/redisplay"]);
+  events.close();
+  assert.ok(get("btn-redisplay").disabled);
+});
+
+test("Next is unavailable during real motion approval", () => {
+  const {get, calls, status} = panel("8080");
+  status("real", {busy: true, waiting_approval: true, step: {id: "old"}});
+  get("btn-next").onclick();
+  assert.ok(get("btn-next").disabled);
+  assert.deepEqual(calls, []);
 });

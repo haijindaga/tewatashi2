@@ -1,0 +1,5 @@
+# Echo the identifier of the currently displayed non-motion checkpoint.
+string step_id
+---
+bool success
+string message

@@ -10,6 +10,16 @@ Visualization Manager:
       Plane Cell Count: 20
       Cell Size: 0.1
       Value: true
+    - Class: moveit_rviz_plugin/Trajectory
+      Name: PlannedPath
+      Enabled: true
+      Robot Description: robot_description
+      Trajectory Topic: /display_planned_path
+      State Display Time: 1x
+      Use Sim Time: false
+      Loop Animation: false
+      Interrupt Display: true
+      Value: true
     - Class: rviz_default_plugins/RobotModel
       Name: RobotModel
       Enabled: true

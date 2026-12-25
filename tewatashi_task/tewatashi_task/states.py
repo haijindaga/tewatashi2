@@ -112,7 +112,7 @@ class CaptureImage(State):
                     return CANCELED
                 waited += 0.1
                 if waited >= self._timeout:
-                    ctx.log(f"カメラ画像なし（{topic}）。この段階は飛ばします")
+                    ctx.log(f"カメラ画像なし（{topic}）")
                     return NO_CAMERA
             # Depth arrives at the same rate; give it up to one second more.
             for _ in range(10):
@@ -177,9 +177,49 @@ class SegmentObject(State):
             return NOT_FOUND if "not found" in res.message else ABORTED
         ctx.set_latest_mask(res.mask, res.score)
         ctx.log(f"切り出し成功: {res.message}（パネルの「切り出し結果」に表示）")
-        if ctx.publish_snapshot(res.mask):
-            ctx.log("深度とマスクを送信（物体の点群を作成）")
         return SUCCEEDED
+
+
+class BuildCloud(State):
+    """Require a new cloud from the current depth/mask before requesting grasps."""
+
+    def __init__(self, ctx):
+        super().__init__([SUCCEEDED, ABORTED, CANCELED])
+        self.ctx = ctx
+        self.set_description("Wait for the segmented object cloud")
+
+    def execute(self, blackboard):
+        ctx = self.ctx
+        depth = ctx.node.latest_depth
+        if depth is None or ctx.node.latest_mask is None:
+            ctx.log("点群生成には深度とマスクが必要です", error=True)
+            return ABORTED
+        ctx.node.cloud_ready.clear()
+        if not ctx.publish_snapshot(ctx.node.latest_mask):
+            ctx.log("点群の入力を送信できません", error=True)
+            return ABORTED
+        for _ in range(100):
+            if self.is_canceled():
+                return CANCELED
+            if ctx.node.cloud_ready.wait(0.1):
+                ctx.log(f"物体点群を確認（{ctx.node.cloud_count} 点）")
+                return SUCCEEDED
+        ctx.log("撮影時刻に一致する物体点群を受信できません", error=True)
+        return ABORTED
+
+
+class WaitNext(State):
+    def __init__(self, node, label):
+        super().__init__([SUCCEEDED, CANCELED])
+        self.node = node
+        self.label = label
+        self.set_description("Wait for Next (no motion)")
+
+    def execute(self, blackboard):
+        if not self.node.step_mode:
+            return SUCCEEDED
+        ok = self.node.steps.wait(self.label, self.node.publish_status, self.is_canceled)
+        return SUCCEEDED if ok else CANCELED
 
 
 class GenerateGraspCandidates(State):

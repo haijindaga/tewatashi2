@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import numpy as np
 
-from tewatashi_task.pick_plan import highest_score, plan_candidate
+from tewatashi_task.pick_plan import PickPath, highest_score, plan_candidate
 
 DOWN = [0., 0., 0.4, 1., 0., 0., 0.]
 SIDE = [0., 0., 0.4, 0., 2**-0.5, 0., 2**-0.5]
@@ -89,6 +89,23 @@ class PickTest(unittest.TestCase):
         self.assertEqual(selected.index, 1)
         self.assertEqual(calls, [("PTP", 0), ("LIN", 1), ("LIN", 2)])
         self.assertIn("lift NG", logs[0])
+
+    def test_step_plan_requires_predecessor_and_preserves_partial_display(self):
+        c = all_clear([("base_link", .9, DOWN)])
+        path = PickPath(c, 0, np.eye(4))
+        plan = Mock(side_effect=[(1, "pre"), (2, "grasp"), (3, "lift")])
+        for stage in ("lift", "grasp"):
+            with self.assertRaises(ValueError):
+                path.append(stage, plan)
+        plan.assert_not_called()
+        snapshots = []
+        for stage in ("pre", "grasp", "lift"):
+            path.append(stage, plan)
+            snapshots.append(list(path.paths))
+            with self.assertRaises(ValueError):
+                path.append(stage, plan)
+        self.assertEqual(snapshots, [["pre"], ["pre", "grasp"], ["pre", "grasp", "lift"]])
+        self.assertEqual([call.args[1] for call in plan.call_args_list], [0, 1, 2])
 
     def test_complete_plan(self):
         c = all_clear([("base_link", .5, SIDE), ("base_link", .9, DOWN)])

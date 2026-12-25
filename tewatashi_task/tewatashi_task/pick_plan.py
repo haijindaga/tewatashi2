@@ -34,35 +34,61 @@ def valid_candidates(rows):
         yield Candidate(index, score, pose7_to_matrix(pose))
 
 
-def highest_score(rows, *, collision_check, log, show=None):
-    """Check geometry first. Keep original indices and break ties by input order."""
+def filter_candidates(rows, collision_check, log):
     valid = list(valid_candidates(rows))
     if not valid:
-        return None
+        return [], np.empty(0, dtype=bool)
     keep = np.asarray(collision_check(np.stack([c.grasp for c in valid])))
     if keep.dtype != np.bool_ or keep.shape != (len(valid),):
         raise ValueError("invalid collision mask")
-    survivors = [c for c, ok in zip(valid, keep) if ok]
-    log(f"衝突フィルタ: 有効 {len(valid)} → KEEP {len(survivors)}, "
-        f"DROP {len(valid) - len(survivors)}")
-    selected = max(survivors, key=lambda c: c.score, default=None)
+    count = int(keep.sum())
+    log(f"衝突フィルタ: 有効 {len(valid)} → KEEP {count}, DROP {len(valid) - count}")
+    return valid, keep
+
+
+def select_best(valid, keep):
+    return max((c for c, ok in zip(valid, keep) if ok), key=lambda c: c.score, default=None)
+
+
+def highest_score(rows, *, collision_check, log, show=None):
+    valid, keep = filter_candidates(rows, collision_check, log)
+    selected = select_best(valid, keep)
     if show is not None:
         show(valid, keep, selected)
     return selected
 
 
-def plan_candidate(c, start, tool_to_grasp, plan, log):
-    """plan returns (end joints, trajectory), or raises ValueError for infeasibility."""
-    joints, paths = start, []
-    approach, closing = c.angles()
-    label = (f"#{c.index} score={c.score:.3f} "
-             f"approach={approach:.1f}° closing={closing:.1f}°")
-    for stage, planner, target in c.stages(tool_to_grasp):
+class PickPath:
+    """One selected grasp, one initial joint vector, three dependent segments."""
+
+    def __init__(self, candidate, start, tool_to_grasp):
+        self.start = self.joints = start
+        self.stages = candidate.stages(tool_to_grasp)
+        self.paths = []
+        approach, closing = candidate.angles()
+        self.label = (f"#{candidate.index} score={candidate.score:.3f} "
+                      f"approach={approach:.1f}° closing={closing:.1f}°")
+
+    def append(self, stage, plan):
+        index = len(self.paths)
+        if index >= len(self.stages) or self.stages[index][0] != stage:
+            raise ValueError(f"unexpected stage {stage}")
+        _, planner, target = self.stages[index]
         try:
-            joints, trajectory = plan(planner, joints, target)
+            end, path = plan(planner, self.joints, target)
         except ValueError as exc:
-            log(f"{label} {stage} NG ({exc})")
-            return None
-        paths.append(trajectory)
-    log(f"{label} pre/grasp/lift 計画OK（実行なし）")
-    return paths
+            raise ValueError(f"{self.label} {stage} NG ({exc})") from exc
+        self.paths.append(path)
+        self.joints = end
+
+
+def plan_candidate(c, start, tool_to_grasp, plan, log):
+    path = PickPath(c, start, tool_to_grasp)
+    try:
+        for stage, _, _ in path.stages:
+            path.append(stage, plan)
+    except ValueError as exc:
+        log(str(exc))
+        return None
+    log(f"{path.label} pre/grasp/lift 計画OK（実行なし）")
+    return path.paths

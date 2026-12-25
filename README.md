@@ -229,7 +229,7 @@ ros2 launch tewatashi_bringup bringup.launch.py          # 模擬ハードウェ
 
 1. 起動時は現在の姿勢で待機します。「スタート」で観察姿勢（home）への軌道を計画します。
 2. RViz で軌道を確認し「この動作を実行」を押します。静止判定後、全関節の差が各 0.001 rad 以下なら移動を省略します。
-3. 画像取得 → 切り出し → 把持候補生成の後は観察姿勢で待機します。カメラなしの場合も追加の移動はありません。
+3. 画像取得 → 切り出し → 点群生成 → 把持候補生成の後は観察姿勢で待機します。カメラや候補がない場合は失敗で終了し、追加の移動はありません。
 4. 「初期位置へ」でも観察姿勢に戻れます。停止は「停止」または Esc キーです。
 5. 終わるときはターミナルで Ctrl+C
 
@@ -237,6 +237,8 @@ ros2 launch tewatashi_bringup bringup.launch.py          # 模擬ハードウェ
 パネルの「task.yaml 形式でコピー」で今の関節角度をこの形式で写せます。
 
 パネル右側は YASMIN の状態機械ビューア（いまどの段階か）です。
+通常起動では待機中に「認識・計画を一工程ずつ確認する」をオンにすると、画像取得後から各工程で止まります。
+この設定は「この動作を実行」と独立しており、実機の動作承認は省略できません。
 
 ### カメラなしで認識を試す（写真をカメラの代わりに流す）
 
@@ -334,7 +336,7 @@ GraspGenX 本体は `~/GraspGenX`（jikkenn1 で使っていたもの。`.venv` 
 ros2 launch tewatashi_bringup replay.launch.py bag:=<録画のフォルダ> perception:=true
 ```
 
-8 秒後に認識（`/tewatashi_task/perceive`）を自動で依頼し、20 秒後に録画を 1 回だけ再生します
+8 秒後に認識（`/tewatashi_task/perceive`）を依頼し、20 秒後に録画を 1 回だけ再生します。パネルありの既定では画像取得後に「次へ」を待ちます
 （短い録画を繰り返すと時刻が巻き戻るたびに RViz がリセットされるので、繰り返さない）。
 
 実機では、いつもの bringup（`use_camera:=true`）で、パネルの「認識だけ（動かない）」か「スタート」。
@@ -358,7 +360,15 @@ ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=73 ros2 launch tewatashi_bringup replay.launc
 ```
 
 録画では `perception:=true` で [操作パネル](http://127.0.0.1:8082) も開く。
-不要なら `panel:=false`。初回は自動処理を待つ。その後は取得済みの RGB・深度を再利用し、
+初回は画像取得まで自動です。録画が終わってもターミナルは閉じずに、以下を確認します。
+
+1. Viewer で PREVIEW を選び、`WAIT_SEGMENT` が表示され続けることを確認。空白なら「再読み込み」または [別画面](http://127.0.0.1:5001) を試します。
+2. 「次へ」で SAM3 → 点群 → 候補 → 衝突判定 → 最高スコア選択と進み、各回で結果を確認します。次の操作はボタンに表示されます。「停止」または Esc で中止できます。
+3. さらに 3 回、接近 → 把持位置 → 持ち上げの順で計画します。RViz の PlannedPath が途中までの軌道、最後に全区間を再生します。「計画済みの軌道を再表示」は保存した軌道を再配信し、再計画しません。次の試行開始・失敗・中止で再表示用データは破棄します。
+4. 録画で「この動作を実行」が出ないこと、`PREVIEW: 完了` が 3 区間すべての計画成立時にだけ出ることを確認します。
+
+パネルありで全工程を自動にする場合は `step_mode:=false`。パネルなしの `panel:=false` は既定で自動です。
+初回終了後は取得済みの RGB・深度を再利用し、
 「認識だけ」で候補生成まで、「再認識＋把持経路を計画」で再推論から経路計画まで行う。
 再推論で候補番号やスコアは変わりうる。録画の計画には `grasp_preview:=true` が必要。
 通常起動（既定 8080）でも `use_perception:=true` で同じ二つの操作を使える。
@@ -446,7 +456,7 @@ sudo apt install ros-humble-depth-image-proc   # 初回だけ（rosdep install �
 ros2 launch tewatashi_bringup replay.launch.py bag:=$HOME/bagstest/desk_scene_02
 ```
 
-- 録画の時刻で再生し（`--clock`）、全ノードがその時刻を使う（`use_sim_time`）。ROS の録画再生の標準的なやり方
+- 録画の時刻（`--clock`）を TF と認識に使う。録画終了後も [YASMIN の配信タイマー](https://github.com/uleroboticsgroup/yasmin/blob/main/yasmin_viewer/yasmin_viewer/yasmin_viewer_pub.py) を動かすため、録画時は独立したノードに配信を任せる。[MoveIt の軌道表示](https://github.com/moveit/moveit2/blob/humble/moveit_ros/visualization/rviz_plugin_render_tools/src/trajectory_visualization.cpp) も再生時間だけ実時間を使う。
 - 再生するのは `/joint_states` とカメラの話題だけ。録画に入っている `/tf` `/tf_static` は古いカメラ位置なので流さず、
   今の URDF（最新のキャリブレーション・机）から TF を計算し直す
 - 点群は `depth_image_proc`（image_pipeline）で深度とカラーから作る（`pointcloud.launch.py`）。実機でも同じ部品を使う

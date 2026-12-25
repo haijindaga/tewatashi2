@@ -8,6 +8,8 @@ Started once (from tewatashi_bringup) and then driven by the operator:
   ~/perceive std_srvs/Trigger capture -> SAM3 -> grasp candidates, no motion
                               (also usable with rosbag replay)
   ~/preview std_srvs/Trigger recognition + collision filter + planning only
+  ~/next    tewatashi_interfaces/NextStep  advance one observation/planning step
+  ~/redisplay std_srvs/Trigger repeat the saved preview without planning
   ~/approve std_srvs/Trigger  approve the motion that is waiting
   ~/set_require_approval std_srvs/SetBool
                               ask before every motion (cannot be turned off on
@@ -33,7 +35,7 @@ from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from moveit_msgs.srv import GetMotionPlan
 from rclpy.qos import DurabilityPolicy, QoSProfile
-from sensor_msgs.msg import CameraInfo, Image
+from sensor_msgs.msg import CameraInfo, Image, PointCloud2
 from std_msgs.msg import String
 from std_srvs.srv import SetBool, Trigger
 from yasmin import Blackboard, StateMachine
@@ -47,10 +49,11 @@ DEFAULT_POSES = {
     "home": [-0.0097, -1.5744, -1.5786, -1.5841, 1.5723, -3.1542],
 }
 from isaac_ros_graspgenx_interfaces.action import GenerateGrasps
-from tewatashi_interfaces.srv import Segment
+from tewatashi_interfaces.srv import NextStep, Segment
+from tewatashi_task.steps import StepGate
 from tewatashi_task.states import (
     ABORTED, CANCELED, NO_CAMERA, NOT_FOUND, SUCCEEDED, CaptureImage, GenerateGraspCandidates,
-    MoveToPose, SegmentObject,
+    BuildCloud, MoveToPose, SegmentObject, WaitNext,
 )
 
 DONE = "done"
@@ -169,6 +172,8 @@ class TaskNode(Node):
         self.declare_parameter("grasp.confidence_threshold", -1.0)
         self.declare_parameter("grasp.top_k", 100)
         self.replay = self.declare_parameter("replay_mode", False).value
+        self.step_mode = self.declare_parameter("step_mode", False).value
+        self.steps = StepGate()
         replay_preview = self.declare_parameter("grasp_preview", False).value
         if replay_preview and not self.replay:
             raise ValueError("grasp_preview requires replay_mode")
@@ -217,6 +222,12 @@ class TaskNode(Node):
         self.latest_depth_info = None
         self.snapshot = None
         self.grasp_candidates = []
+        # Keep the volatile subscription alive across steps. A new subscription
+        # at the moment of publication could miss a one-shot cloud in Humble.
+        self.cloud_ready = threading.Event()
+        self.cloud_count = 0
+        self.create_subscription(PointCloud2, "/graspgenx/segmented_object_cloud",
+                                 self._on_cloud, 1, callback_group=self.motion_group)
         self._snap_pubs = (
             self.create_publisher(Image, "/tewatashi/snapshot/depth", 1),
             self.create_publisher(CameraInfo, "/tewatashi/snapshot/camera_info", 1),
@@ -230,14 +241,17 @@ class TaskNode(Node):
         self.home_sm = self._build_home_sm()
         self.perceive_sm = self._build_perceive_sm(topics)
         self.preview_sm = self._build_perceive_sm(topics, plan=True) if self.preview else None
-        self._viewers = [
-            YasminViewerPub(self.task_sm, "TASK", node=self),
-            YasminViewerPub(self.home_sm, "HOME", node=self),
-            YasminViewerPub(self.perceive_sm, "PERCEIVE", node=self),
-        ]
-
+        # YasminViewerPub uses the supplied node's clock. Keep the bag clock
+        # for TF, but continue publishing the FSM even after the final frame.
+        self.viewer_node = (Node("tewatashi_fsm_monitor", use_global_arguments=False)
+                            if self.replay else self)
+        machines = [(self.perceive_sm, "PERCEIVE")]
+        if not self.replay:
+            machines.extend([(self.task_sm, "TASK"), (self.home_sm, "HOME")])
         if self.preview:
-            self._viewers.append(YasminViewerPub(self.preview_sm, "PREVIEW", node=self))
+            machines.append((self.preview_sm, "PREVIEW"))
+        self._viewers = [YasminViewerPub(sm, name, node=self.viewer_node)
+                         for sm, name in machines]
         status_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self._status_pub = self.create_publisher(String, "~/status", status_qos)
         srv_group = MutuallyExclusiveCallbackGroup()
@@ -246,6 +260,9 @@ class TaskNode(Node):
         self.create_service(Trigger, "~/home", self._on_home, callback_group=srv_group)
         self.create_service(Trigger, "~/perceive", self._on_perceive, callback_group=srv_group)
         self.create_service(Trigger, "~/preview", self._on_preview, callback_group=srv_group)
+        self.create_service(NextStep, "~/next", self._on_next, callback_group=srv_group)
+        self.create_service(SetBool, "~/set_step_mode", self._on_step_mode, callback_group=srv_group)
+        self.create_service(Trigger, "~/redisplay", self._on_redisplay, callback_group=srv_group)
         self.create_service(Trigger, "~/approve", self._on_approve, callback_group=srv_group)
         self.create_service(
             SetBool, "~/set_require_approval", self._on_set_approval, callback_group=srv_group
@@ -294,34 +311,43 @@ class TaskNode(Node):
             "GO_HOME", MoveToPose(self.ctx, "home"),
             transitions={SUCCEEDED: "CAPTURE", ABORTED: FAILED, CANCELED: CANCELED},
         )
-        self._add_perception(sm, topics, missing=DONE)
+        self._add_perception(sm, topics)
         sm.set_sigint_handler(False)
         return sm
 
-    def _add_perception(self, sm, topics, *, missing, plan=False):
-        sm.add_state(
-            "CAPTURE", CaptureImage(self.ctx, *topics),
-            transitions={SUCCEEDED: "SEGMENT", NO_CAMERA: missing, CANCELED: CANCELED},
-        )
-        sm.add_state(
-            "SEGMENT", SegmentObject(self.ctx),
-            transitions={SUCCEEDED: "GRASPS", NOT_FOUND: missing,
-                         ABORTED: FAILED, CANCELED: CANCELED},
-        )
-        sm.add_state(
-            "GRASPS", GenerateGraspCandidates(self.ctx),
-            transitions={SUCCEEDED: "PLAN" if plan else DONE, NOT_FOUND: missing,
-                         ABORTED: FAILED, CANCELED: CANCELED},
-        )
+    def _add_perception(self, sm, topics, *, plan=False):
+        # A checkpoint can lead only to a non-motion state in this list.
+        stages = [
+            ("CAPTURE", "画像取得", CaptureImage(self.ctx, *topics), {NO_CAMERA: FAILED}),
+            ("SEGMENT", "SAM3 で切り出し", SegmentObject(self.ctx), {NOT_FOUND: FAILED}),
+            ("CLOUD", "物体点群を生成", BuildCloud(self.ctx), {}),
+            ("GRASPS", "把持候補を生成", GenerateGraspCandidates(self.ctx), {NOT_FOUND: FAILED}),
+        ]
         if plan:
-            from tewatashi_task.pick_preview import PickPreview
+            from tewatashi_task.pick_preview import PickPreview, PreviewStage
             self.pick_preview = PickPreview(self)
-            sm.add_state("PLAN", self.pick_preview,
-                         transitions={SUCCEEDED: DONE, ABORTED: FAILED, CANCELED: CANCELED})
+            for name, label, key in (
+                ("FILTER", "衝突判定", "filter"),
+                ("SELECT", "最高スコアの候補を選択", "select"),
+                ("PLAN_PRE", "接近経路を計画", "pre"),
+                ("PLAN_GRASP", "把持位置まで計画", "grasp"),
+                ("PLAN_LIFT", "持ち上げ経路を計画", "lift"),
+            ):
+                stages.append((name, label, PreviewStage(self.pick_preview, key), {}))
+
+        for i, (name, label, state, extra) in enumerate(stages):
+            if i:
+                sm.add_state("WAIT_" + name, WaitNext(self, label),
+                             transitions={SUCCEEDED: name, CANCELED: CANCELED})
+            target = "WAIT_" + stages[i + 1][0] if i + 1 < len(stages) else DONE
+            transitions = {SUCCEEDED: target, CANCELED: CANCELED, **extra}
+            if name != "CAPTURE":
+                transitions[ABORTED] = FAILED
+            sm.add_state(name, state, transitions=transitions)
 
     def _build_perceive_sm(self, topics, *, plan=False):
         sm = StateMachine(outcomes=[DONE, FAILED, CANCELED])
-        self._add_perception(sm, topics, missing=FAILED, plan=plan)
+        self._add_perception(sm, topics, plan=plan)
         sm.set_sigint_handler(False)
         return sm
 
@@ -346,6 +372,8 @@ class TaskNode(Node):
             self._running_sm = sm
             if self.preview:
                 self.pick_preview.clear()
+            self.snapshot = self.latest_mask = None
+            self.grasp_candidates = []
             self._running_name = name
             self._worker = threading.Thread(target=self._worker_main, args=(name, sm), daemon=True)
             self._worker.start()
@@ -363,6 +391,8 @@ class TaskNode(Node):
         with self._lock:
             self._running_sm = None
             self._running_name = None
+            if self.preview and outcome != DONE:
+                self.pick_preview.last_display = None
             self._last_result = f"{name}: {result}"
         self.add_log(f"[{name}] {result}", error=(outcome == FAILED))
 
@@ -396,6 +426,12 @@ class TaskNode(Node):
         res.success, res.message = self._run("PERCEIVE", self.perceive_sm)
         return res
 
+    def _on_cloud(self, msg):
+        if (self.snapshot is not None and msg.header == self.snapshot
+                and msg.width * msg.height and len(msg.data)):
+            self.cloud_count = msg.width * msg.height
+            self.cloud_ready.set()
+
     def publish_snapshot(self, mask):
         depth, info = self.latest_depth, self.latest_depth_info
         if depth is None or info is None:
@@ -408,10 +444,10 @@ class TaskNode(Node):
         mask.header = depth.header
         info.header = depth.header
         depth_pub, info_pub, mask_pub = self._snap_pubs
+        self.snapshot = depth.header
         depth_pub.publish(depth)
         info_pub.publish(info)
         mask_pub.publish(mask)
-        self.snapshot = depth.header
         return True
 
     def _on_stop(self, _req, res):
@@ -428,6 +464,30 @@ class TaskNode(Node):
             res.message = ("実行中のものはありません" if self.replay else
                            "実行中のものはありません（念のため停止指令は送りました）")
         res.success = True
+        return res
+
+    def _on_next(self, req, res):
+        res.success = self.steps.advance(req.step_id)
+        res.message = "進めます" if res.success else "現在の確認待ちと一致しません"
+        self.publish_status()
+        return res
+
+    def _on_step_mode(self, req, res):
+        with self._lock:
+            res.success = self._running_sm is None
+            if res.success:
+                self.step_mode = bool(req.data)
+        res.message = "変更しました" if res.success else "処理中は変更できません"
+        self.publish_status()
+        return res
+
+    def _on_redisplay(self, _req, res):
+        with self._lock:
+            msg = self.pick_preview.last_display if self.preview else None
+            if msg is not None:
+                self.pick_preview.display.publish(msg)
+        res.success = msg is not None
+        res.message = "軌道を再配信しました" if res.success else "表示できる軌道がありません"
         return res
 
     def _on_approve(self, _req, res):
@@ -474,6 +534,9 @@ class TaskNode(Node):
             status = {
                 "mode": "replay" if self.replay else ("mock" if self.fake else "real"),
                 "can_preview": self.preview,
+                "step_mode": self.step_mode,
+                "step": self.steps.status(),
+                "has_path": self.preview and self.pick_preview.last_display is not None,
                 "snapshot_ready": self.latest_image is not None and self.latest_depth is not None,
                 "busy": sm is not None,
                 "task": self._running_name,
@@ -492,6 +555,8 @@ def main():
     node = TaskNode()
     executor = MultiThreadedExecutor(num_threads=4)
     executor.add_node(node)
+    if node.replay:
+        executor.add_node(node.viewer_node)
     try:
         executor.spin()
     except (KeyboardInterrupt, ExternalShutdownException):
@@ -503,6 +568,8 @@ def main():
             sm = node._running_sm
         if sm is not None:
             sm.cancel_state_machine()
+        if node.replay:
+            node.viewer_node.destroy_node()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

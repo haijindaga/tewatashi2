@@ -1,8 +1,8 @@
 """Replay a recorded scene: robot pose, camera images and point cloud in RViz.
 
 No robot, no driver. Optional MoveIt planning only (grasp_preview:=true).
-  - ros2 bag play --clock publishes the recorded time; every node here uses
-    use_sim_time, so TF and images line up with the recorded time.
+  - ros2 bag play --clock publishes the recorded time; TF and perception use
+    use_sim_time. Panel and FSM monitoring continue on wall time.
   - Only /joint_states and the camera topics are played. The recorded /tf and
     /tf_static are NOT played: robot_state_publisher recomputes TF from the
     CURRENT URDF (latest hand-eye result, table), so an old recording is shown
@@ -20,7 +20,8 @@ No robot, no driver. Optional MoveIt planning only (grasp_preview:=true).
     cloud, GraspGenX) and the task node without motion, requests
     /tewatashi_task/perceive (or /preview for grasp_preview) after 8 s, and plays the bag once after 20 s
     (no loop: a looping short bag makes time jump back and RViz reset
-    constantly). CAPTURE waits up to 120 s for the first image.
+    constantly). CAPTURE waits up to 120 s for the first image. With the
+    panel, subsequent steps wait for Next by default.
 
 Usage:
   ros2 launch tewatashi_bringup replay.launch.py bag:=$HOME/bags/desk_scene_02
@@ -160,6 +161,7 @@ def generate_launch_description():
             PathJoinSubstitution([FindPackageShare("tewatashi_task"), "config", "task.yaml"]),
             {"use_sim_time": True, "home_on_startup": False, "use_fake_hardware": True,
              "capture_timeout_sec": 120.0, "replay_mode": True,
+             "step_mode": ParameterValue(LaunchConfiguration("step_mode"), value_type=bool),
              "preview_graspgenx_root": LaunchConfiguration("graspgenx_root"),
              "grasp_preview": ParameterValue(LaunchConfiguration("grasp_preview"), value_type=bool)},
         ],
@@ -177,6 +179,12 @@ def generate_launch_description():
         condition=IfCondition(LaunchConfiguration("perception")),
     )
 
+    # Supply both descriptions directly, including when no move_group runs.
+    from ament_index_python.packages import get_package_share_directory
+    srdf = os.path.join(get_package_share_directory("tewatashi_moveit_config"),
+                        "config", "tewatashi_cell.srdf")
+    with open(srdf, encoding="utf-8") as f:
+        semantic = ParameterValue(f.read(), value_type=str)
     rviz = Node(
         package="rviz2",
         executable="rviz2",
@@ -184,7 +192,8 @@ def generate_launch_description():
         output="screen",
         arguments=["-d", PathJoinSubstitution(
             [FindPackageShare("tewatashi_bringup"), "rviz", "replay.rviz"])],
-        parameters=[{"use_sim_time": True}],
+        parameters=[{"use_sim_time": True, "robot_description": robot_description,
+                     "robot_description_semantic": semantic}],
     )
 
     return LaunchDescription([
@@ -200,6 +209,8 @@ def generate_launch_description():
                 [FindPackageShare("ur_description"), "config", "ur7e", "default_kinematics.yaml"]),
             description="robot calibration (lab_calibration.yaml for mm accuracy)"),
         DeclareLaunchArgument("panel", default_value=LaunchConfiguration("perception")),
+        DeclareLaunchArgument("step_mode", default_value=LaunchConfiguration("panel"),
+                              description="wait between non-motion stages after capture"),
         DeclareLaunchArgument("open_browser", default_value="true"),
         DeclareLaunchArgument("graspgenx_root", default_value="~/GraspGenX"),
         DeclareLaunchArgument("grasp_preview", default_value="false",

@@ -17,6 +17,10 @@
   <section id="controls">
     <button id="btn-stop" class="big stop" title="Esc キーでも停止">停止 <small>Esc</small></button>
 
+    <div id="step" class="card hidden">
+      <div class="card-title">確認待ち · ロボットは動きません</div>
+      <button id="btn-next" class="big next" disabled>次へ</button>
+    </div>
     <div id="approval" class="card hidden">
       <div class="card-title">承認待ち</div>
       <p id="approval-text"></p>
@@ -27,9 +31,14 @@
       <button id="btn-start" class="big start">スタート</button>
       <button id="btn-home" class="big home">初期位置へ</button>
     </div>
+    <label class="check">
+      <input type="checkbox" id="chk-step" disabled>
+      認識・計画を一工程ずつ確認する
+    </label>
     <button id="btn-perceive" class="perceive" title="今の姿勢のまま、撮影 → 切り出し → 把持候補（ロボットは動かない）">認識だけ（動かない）</button>
 
     <button id="btn-preview" class="perceive" disabled>再認識＋把持経路を計画（動かない）</button>
+    <button id="btn-redisplay" class="perceive hidden" disabled>計画済みの軌道を再表示</button>
     <small id="legend" class="hidden">RViz の PickPreview　赤＝除外　緑＝通過　黄＝選択（計画成功とは限りません）</small>
     <label id="approval-option" class="check hidden">
       <input type="checkbox" id="chk-approval" checked>
@@ -56,6 +65,11 @@
   </section>
 
   <section id="flow">
+    <div class="viewer-tools">
+      <span>YASMIN Viewer</span>
+      <button class="small" id="reload-viewer">再読み込み</button>
+      <a id="open-viewer" target="_blank" rel="noopener">別画面で開く</a>
+    </div>
     <iframe id="viewer" title="state machine viewer"></iframe>
     <div id="images">
       <figure class="card">

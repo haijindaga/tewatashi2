@@ -89,7 +89,12 @@ button.big:disabled { opacity: 0.35; cursor: not-allowed; }
 #approval { border: 2px solid var(--approve); animation: pulse 1.4s ease-in-out infinite; }
 #approval p { margin: 0 0 10px; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 6px rgba(224, 138, 0, 0.18); } }
-.hidden { display: none; }
+#step { border: 2px solid #116b83; }
+.next { background: #116b83; }
+.viewer-tools { display: flex; align-items: center; gap: 12px; font-size: 14px; }
+.viewer-tools span { margin-right: auto; font-weight: 600; }
+.viewer-tools a { color: #116b83; }
+.hidden { display: none !important; }
 
 .kv { display: flex; justify-content: space-between; padding: 3px 0; font-size: 14px; }
 .kv span { color: var(--muted); }

@@ -13,6 +13,8 @@ const CAMERA_TOPIC = params.get("camera") || "/camera/camera/color/image_raw";
 
 const $ = (id) => document.getElementById(id);
 $("viewer").src = VIEWER_URL;
+$("open-viewer").href = VIEWER_URL;
+$("reload-viewer").onclick = () => { $("viewer").src = VIEWER_URL; };
 // web_video_server keeps the MJPEG stream open and shows frames as they arrive.
 $("img-camera").src = `${VIDEO_URL}/stream?topic=${CAMERA_TOPIC}&width=640`;
 $("img-sam3").src = `${VIDEO_URL}/stream?topic=/sam3_server/debug_image&width=640`;
@@ -121,7 +123,7 @@ function matchesMode(s) {
 
 function call(name, type, request, onDone) {
   if (!connected || (name !== "stop" && !matchesMode(lastStatus))) return;
-  if (replay && !["preview", "perceive", "stop"].includes(name)) return;
+  if (replay && !["preview", "perceive", "stop", "next", "set_step_mode", "redisplay"].includes(name)) return;
   if (name === "stop" && lastStatus && !matchesMode(lastStatus)) return;
   const srv = new ROSLIB.Service({ ros, name: `${NODE}/${name}`, serviceType: type });
   srv.callService(
@@ -152,6 +154,21 @@ function render() {
   const ready = ok && !busy && (!replay || s.snapshot_ready);
   $("motion-buttons").classList.toggle("hidden", replay || !ok);
   $("approval-option").classList.toggle("hidden", replay || !ok);
+  const step = ok && busy && s.step && !s.waiting_approval ? s.step : null;
+  $("step").classList.toggle("hidden", !step);
+  $("btn-next").disabled = !step;
+  $("btn-next").textContent = step ? `次へ · ${step.label}` : "次へ";
+  $("btn-next").onclick = (event) => {
+    if (!step || $("btn-next").disabled || (event && event.detail > 1)) return;
+    $("btn-next").disabled = true;
+    call("next", "tewatashi_interfaces/srv/NextStep", {step_id: step.id}, (res) => {
+      if (!res.success) flash(res.message);
+    });
+  };
+  $("chk-step").disabled = !ok || busy;
+  $("chk-step").checked = !!(ok && s.step_mode);
+  $("btn-redisplay").disabled = !ok || !s.has_path;
+  $("btn-redisplay").classList.toggle("hidden", !ok || !s.has_path);
   $("btn-stop").disabled = !connected || (!!s && !ok);
   $("btn-start").disabled = replay || !ok || busy;
   $("btn-home").disabled = replay || !ok || busy;
@@ -191,6 +208,11 @@ $("btn-start").onclick = () => trigger("start");
 $("btn-home").onclick = () => trigger("home");
 $("btn-perceive").onclick = () => trigger("perceive");
 $("btn-preview").onclick = () => trigger("preview");
+$("btn-redisplay").onclick = () => trigger("redisplay");
+$("chk-step").onchange = (e) =>
+  call("set_step_mode", "std_srvs/srv/SetBool", {data: e.target.checked}, (res) => {
+    if (!res.success) flash(res.message);
+  });
 $("btn-approve").onclick = () => trigger("approve");
 $("chk-approval").onchange = (e) =>
   call("set_require_approval", "std_srvs/srv/SetBool", { data: e.target.checked }, (res) => {

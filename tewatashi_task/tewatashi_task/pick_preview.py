@@ -22,7 +22,7 @@ from yasmin import State
 from tewatashi_perception.grasp_utils import gripper_lines, matrix_to_pose7, pose7_to_matrix
 from tewatashi_perception.scene_filter import background, run_filter, to_camera
 from tewatashi_task.motion import MotionError, UR_JOINTS, limit_violations
-from tewatashi_task.pick_plan import highest_score, plan_candidate
+from tewatashi_task.pick_plan import PickPath, filter_candidates, select_best
 from tewatashi_task.states import ABORTED, CANCELED, SUCCEEDED
 
 
@@ -75,10 +75,28 @@ def endpoint(trajectory, start):
     return [jt.points[-1].positions[i] for i in indices]
 
 
-class PickPreview(State):
-    def __init__(self, node):
+class PreviewStage(State):
+    def __init__(self, preview, stage):
         super().__init__([SUCCEEDED, ABORTED, CANCELED])
-        self.set_description("Stationary scene: plan only, no gripper or arm commands")
+        self.preview = preview
+        self.stage = stage
+        self.set_description(f"Preview {stage} (no motion)")
+
+    def execute(self, blackboard):
+        try:
+            self.preview.run(self.stage, self.is_canceled, blackboard)
+            return CANCELED if self.is_canceled() else SUCCEEDED
+        except InterruptedError:
+            return CANCELED
+        except (MotionError, ValueError, OSError, KeyError, RuntimeError,
+                TransformException, subprocess.SubprocessError) as exc:
+            self.preview.node.add_log(f"{self.stage} 失敗: {exc}", error=True)
+            return ABORTED
+
+
+class PickPreview:
+    def __init__(self, node):
+        self.last_display = None
         self.node = node
         # Approximate URDF TCP depth minus GraspGenX viewer fallback depth.
         offset = node.declare_parameter("preview_tool_to_grasp",
@@ -104,16 +122,18 @@ class PickPreview(State):
         self.display = node.create_publisher(DisplayTrajectory, "/display_planned_path", 1)
 
     def clear(self):
+        self.last_display = None
+        self.candidates = self.keep = self.chosen = self.path = None
         self.markers.publish(MarkerArray(markers=[Marker(action=Marker.DELETEALL)]))
 
-    def _plan(self, planner, start, target):
-        if self.is_canceled() or not rclpy.ok():
+    def _plan(self, planner, start, target, canceled):
+        if canceled() or not rclpy.ok():
             raise InterruptedError
         client = self.node._plan_client
         future = client.call_async(request(planner, start, target))
         deadline = time.monotonic() + 8.0
         while not future.done():
-            if self.is_canceled() or not rclpy.ok():
+            if canceled() or not rclpy.ok():
                 future.cancel()
                 raise InterruptedError
             if time.monotonic() >= deadline:
@@ -142,45 +162,51 @@ class PickPreview(State):
         keep, self.tip = run_filter(self.root, scene, to_camera(poses, tf))
         return keep
 
-    def execute(self, blackboard):
+    def run(self, stage, canceled, blackboard):
         node = self.node
-        if not self.compatible or node.get_parameter("grasp.gripper_name").value not in ("", "robotiq_2f_85"):
-            node.add_log("プレビューには 2F-85 と未補正の把持姿勢が必要です", error=True)
-            return ABORTED
-        try:
-            try:
-                chosen = highest_score(map(row, node.grasp_candidates),
-                                       collision_check=self._collision_check, log=node.add_log,
-                                       show=self._show_candidates)
-            except (OSError, ValueError, KeyError, RuntimeError, TransformException,
-                    subprocess.SubprocessError) as exc:
-                raise MotionError(f"衝突判定失敗。計画を中止: {exc}") from exc
-            if self.is_canceled():
-                return CANCELED
-            if chosen is None:
+        if canceled():
+            raise InterruptedError
+        if stage == "filter":
+            if not self.compatible or node.get_parameter("grasp.gripper_name").value not in (
+                    "", "robotiq_2f_85"):
+                raise MotionError("2F-85 と未補正の把持姿勢が必要です")
+            self.candidates, self.keep = filter_candidates(
+                map(row, node.grasp_candidates), self._collision_check, node.add_log)
+            if canceled():
+                raise InterruptedError
+            self._show_candidates(self.candidates, self.keep, None)
+            if not self.keep.any():
                 raise MotionError("衝突フィルタを通過した有効な候補がありません")
-            node.add_log(f"通過後の最高スコア #{chosen.index} のみ仮寸法で計画（実行なし）")
+            return
+        if stage == "select":
+            self.chosen = select_best(self.candidates, self.keep)
+            blackboard["selected_id"] = self.chosen.index
+            self._show_candidates(self.candidates, self.keep, self.chosen)
+            node.add_log(f"最高スコア #{self.chosen.index} ({self.chosen.score:.3f}) を選択")
+            return
+        if self.chosen is None or self.chosen.index != blackboard["selected_id"]:
+            raise MotionError("選択した候補が一致しません")
+        if stage == "pre":
             if not node._plan_client.wait_for_service(timeout_sec=3.0):
                 raise MotionError("MoveIt の plan_kinematic_path が見つかりません")
             start = node.motion.still_positions()
             if limit_violations(UR_JOINTS, start):
                 raise MotionError("計画開始姿勢が関節制限外です")
-            trajectories = plan_candidate(chosen, start, self.offset, self._plan, node.add_log)
-            if self.is_canceled():
-                return CANCELED
-            if trajectories is None:
-                raise MotionError("最高スコアの候補で計画失敗。次の候補は試しません")
-            msg = DisplayTrajectory(trajectory=trajectories)
+            self.path = PickPath(self.chosen, start, self.offset)
+        self.path.append(stage, lambda *args: self._plan(*args, canceled=canceled))
+        if canceled():
+            raise InterruptedError
+        if stage == "lift" or node.step_mode:
+            msg = DisplayTrajectory(trajectory=list(self.path.paths))
             msg.trajectory_start.joint_state.name = UR_JOINTS
-            msg.trajectory_start.joint_state.position = start
+            msg.trajectory_start.joint_state.position = self.path.start
+            self.last_display = msg
             self.display.publish(msg)
-            self._draw_path(chosen)
-            return SUCCEEDED
-        except InterruptedError:
-            return CANCELED
-        except MotionError as exc:
-            node.add_log(str(exc), error=True)
-            return ABORTED
+        if stage == "lift":
+            self._draw_path(self.chosen)
+            node.add_log(f"{self.path.label} pre/grasp/lift 計画OK（実行なし）")
+        else:
+            node.add_log(f"#{self.chosen.index} {stage} 計画OK（実行なし）")
 
     def _marker(self, ns, index, matrix, color, width):
         m = Marker(ns=ns, id=index, type=Marker.LINE_LIST)
@@ -193,8 +219,6 @@ class PickPreview(State):
         return m
 
     def _show_candidates(self, candidates, keep, selected):
-        if self.is_canceled():
-            raise InterruptedError
         self.filtered = [Marker(action=Marker.DELETEALL)]
         for c, ok in zip(candidates, keep):
             if c is selected:
