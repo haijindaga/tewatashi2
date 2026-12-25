@@ -13,6 +13,9 @@
   <exec_depend>depth_image_proc</exec_depend>
   <!-- easy_handeye2 is not released for Humble: clone it into src (see README). -->
   <exec_depend>easy_handeye2</exec_depend>
+  <exec_depend>moveit_configs_utils</exec_depend>
+  <exec_depend>moveit_ros_move_group</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
   <exec_depend>rclcpp_components</exec_depend>
   <exec_depend>realsense2_camera</exec_depend>
   <exec_depend>robot_state_publisher</exec_depend>

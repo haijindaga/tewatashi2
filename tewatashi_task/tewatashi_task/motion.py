@@ -117,7 +117,7 @@ class Motion:
         bad = limit_violations(UR_JOINTS, joint_positions)
         if bad:
             raise MotionError("目標姿勢が関節範囲外: " + ", ".join(bad))
-        start = self._still_positions()
+        start = self.still_positions()
         bad = limit_violations(UR_JOINTS, start)
         if bad:
             raise MotionError(
@@ -144,7 +144,7 @@ class Motion:
         self._show(trajectory)
         return trajectory
 
-    def _still_positions(self):
+    def still_positions(self):
         """Wait until the arm is still; return its joint positions (UR_JOINTS order)."""
         deadline = time.monotonic() + STILL_TIMEOUT_SEC
         while True:

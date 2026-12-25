@@ -166,6 +166,7 @@ class TaskNode(Node):
         self.declare_parameter("grasp.num_grasps", 200)
         self.declare_parameter("grasp.confidence_threshold", -1.0)
         self.declare_parameter("grasp.top_k", 100)
+        self.preview = self.declare_parameter("grasp_preview", False).value
         self.declare_parameter("target_object", "hammer")
         self.declare_parameter("pose_names", ["home"])
         # Poses are joint angles in RADIANS (task.yaml). Declared with dynamic
@@ -177,6 +178,9 @@ class TaskNode(Node):
 
         p = self.get_parameter
         self.fake = p("use_fake_hardware").value
+        if self.preview and (not self.fake or p("home_on_startup").value
+                             or not p("use_sim_time").value):
+            raise ValueError("grasp_preview requires replay with no startup motion")
         self.require_approval = bool(p("require_approval").value)
         if not self.fake and not self.require_approval:
             self.get_logger().warn("require_approval is forced to true on real hardware")
@@ -237,7 +241,7 @@ class TaskNode(Node):
             SetBool, "~/set_require_approval", self._on_set_approval, callback_group=srv_group
         )
         self.create_timer(0.5, self.publish_status, callback_group=srv_group)
-        # Only used to see whether move_group is up before the start-up homing.
+        # Startup readiness and plan-only requests during replay.
         self._plan_client = self.create_client(GetMotionPlan, "plan_kinematic_path")
 
         mode = "模擬ハードウェア" if self.fake else "実機"
@@ -312,9 +316,14 @@ class TaskNode(Node):
         )
         sm.add_state(
             "GRASPS", GenerateGraspCandidates(self.ctx),
-            transitions={SUCCEEDED: DONE, NOT_FOUND: FAILED,
+            transitions={SUCCEEDED: "PREVIEW" if self.preview else DONE, NOT_FOUND: FAILED,
                          ABORTED: FAILED, CANCELED: CANCELED},
         )
+        if self.preview:
+            from tewatashi_task.pick_preview import PickPreview
+            self.pick_preview = PickPreview(self)
+            sm.add_state("PREVIEW", self.pick_preview,
+                         transitions={SUCCEEDED: DONE, ABORTED: FAILED, CANCELED: CANCELED})
         sm.set_sigint_handler(False)
         return sm
 
@@ -329,10 +338,14 @@ class TaskNode(Node):
 
     # ---------------------------------------------------------------- running
     def _run(self, name, sm):
+        if self.preview and sm is not self.perceive_sm:
+            return False, "録画プレビュー中は認識のみ利用できます"
         with self._lock:
             if self._worker is not None and self._worker.is_alive():
                 return False, f"実行中です（{self._running_name}）。先に停止してください"
             self._running_sm = sm
+            if self.preview:
+                self.pick_preview.clear()
             self._running_name = name
             self._worker = threading.Thread(target=self._worker_main, args=(name, sm), daemon=True)
             self._worker.start()
@@ -400,13 +413,16 @@ class TaskNode(Node):
     def _on_stop(self, _req, res):
         with self._lock:
             sm = self._running_sm
-        self.motion.stop()
+        if not self.preview:
+            self.motion.stop()
         if sm is not None:
             sm.cancel_state_machine()
-            self.add_log("停止しました。やり直すときは、周囲と現在の姿勢を確認して「スタート」")
+            self.add_log("録画プレビューを中止しました" if self.preview else
+                         "停止しました。やり直すときは、周囲と現在の姿勢を確認して「スタート」")
             res.message = "停止しました"
         else:
-            res.message = "実行中のものはありません（念のため停止指令は送りました）"
+            res.message = ("実行中のものはありません" if self.preview else
+                           "実行中のものはありません（念のため停止指令は送りました）")
         res.success = True
         return res
 
@@ -472,7 +488,8 @@ def main():
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
-        node.motion.stop()
+        if not node.preview:
+            node.motion.stop()
         with node._lock:
             sm = node._running_sm
         if sm is not None:

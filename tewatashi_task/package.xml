@@ -8,6 +8,11 @@
   <license>BSD-3-Clause</license>
 
   <exec_depend>control_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>shape_msgs</exec_depend>
+  <exec_depend>tewatashi_perception</exec_depend>
+  <exec_depend>visualization_msgs</exec_depend>
   <exec_depend>isaac_ros_graspgenx_interfaces</exec_depend>
   <exec_depend>moveit_msgs</exec_depend>
   <exec_depend>pymoveit2</exec_depend>
@@ -22,6 +27,7 @@
 
   <test_depend>action_msgs</test_depend>
   <test_depend>python3-pytest</test_depend>
+  <test_depend>trajectory_msgs</test_depend>
 
   <export>
     <build_type>ament_python</build_type>

@@ -341,6 +341,43 @@ ros2 launch tewatashi_bringup replay.launch.py bag:=<録画のフォルダ> perc
 候補の姿勢は GraspGenX のグリッパの根元（+Z が近づく向き、+X が指の閉じる向き）。
 実際に動かす前に、フランジ → グリッパの根元のずれを実測して入れる。
 
+### 静止録画で把持の経路を調べる（任意、実行なし）
+
+研究用 PC の新しい端末で、同じ PC 上の他の ROS プロセスと重ならない
+ROS_DOMAIN_ID を使う。下の 73 は一例。GraspGenX サーバのポート 5556 も空いていること。
+
+```bash
+cd ~/projects/handover2_ws
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=73 ros2 launch tewatashi_bringup replay.launch.py \
+  bag:="$HOME/bagstest/miginaname" perception:=true grasp_preview:=true \
+  kinematics_params_file:="$PWD/calibration/lab_calibration.yaml"
+```
+
+静止した対象とアームの録画専用。認識後の直近の静止関節角を使うため、移動中の録画には使えない。
+画像とロボットの時刻を同期して動く対象を追う機能はない。通常の replay では計画しない。
+プレビューでは move_group の軌道実行を無効にし、タスクの開始・初期位置への移動も禁止する。
+UR ドライバとグリッパー制御は起動しない。
+
+1. 有効な候補のうち [GraspGenX](https://github.com/NVlabs/GraspGenX/tree/main/client-server)
+   のスコアが最高の 1 件だけを選ぶ。同点なら受信順で先の候補を使う。
+   ログの # は元の候補番号。approach は鉛直下向きからの角度、closing は閉じる軸の
+   水平面からの傾き。角度は診断用で、選択には使わない。
+2. [MoveIt 2 Humble の Pilz](https://moveit.picknik.ai/humble/doc/examples/pilz_industrial_motion_planner/pilz_industrial_motion_planner.html)
+   で接近軸に沿って 7 cm 手前まで PTP、把持位置まで LIN、鉛直上に 10 cm LIN。
+   各終点を次の始点とする。どの区間で失敗しても別候補は試さず終了する。
+3. 全区間が成立した場合に RViz の PickPreview に水色・紫・黄色の順で表示する。
+   3 区間の軌道は /display_planned_path に配信。失敗時は pre / grasp / lift と
+   MoveIt のエラーコード等が端末に出る。全候補の不可能性を証明するものではない。
+
+**計画成立は把持成功を意味しない。** grasp_pose_tool が恒等変換の場合専用。
+tool0 からモデルの根元への変換 preview_tool_to_grasp は、軸が一致すると仮定し、
+URDF の仮 TCP 245 mm から表示用の仮指先長 140 mm を引いた +Z 105 mm。
+推論モデルの実際の指先長と表示が異なる可能性がある。机とグリッパー外形は URDF の
+近似形状。録画点群は障害物として登録せず、指の開閉・接触・持ち上げ後の物体もモデル化していない。
+実機への転用不可。
+
 ## ハンドアイキャリブレーション（手先カメラの位置を求める）
 
 easy_handeye2（eye-in-hand、OpenCV の Tsai 法など）と aruco_opencv の ArUco グリッドボードで、

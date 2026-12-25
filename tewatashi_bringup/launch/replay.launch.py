@@ -1,6 +1,6 @@
 """Replay a recorded scene: robot pose, camera images and point cloud in RViz.
 
-No robot, no driver, no MoveIt. Standard rosbag replay setup:
+No robot, no driver. Optional MoveIt planning only (grasp_preview:=true).
   - ros2 bag play --clock publishes the recorded time; every node here uses
     use_sim_time, so TF and images line up with the recorded time.
   - Only /joint_states and the camera topics are played. The recorded /tf and
@@ -83,6 +83,31 @@ def static_tf(parent, child, xyz, quat):
     )
 
 
+def preview_server(context, description):
+    if not IfCondition(LaunchConfiguration("grasp_preview")).evaluate(context):
+        return []
+    if not IfCondition(LaunchConfiguration("perception")).evaluate(context):
+        raise RuntimeError("grasp_preview:=true requires perception:=true")
+    import yaml
+    from moveit_configs_utils import MoveItConfigsBuilder
+    # Prevent double compensation when the real mounting transform is added.
+    share = FindPackageShare("tewatashi_perception").perform(context)
+    with open(os.path.join(share, "config", "graspgenx.yaml"), encoding="utf-8") as f:
+        params = yaml.safe_load(f)["graspgenx_generate_grasp_node"]["ros__parameters"]
+    if (params["grasp_pose_tool"] != [0, 0, 0, 0, 0, 0, 1]
+            or params["default_gripper_name"] != "robotiq_2f_85"):
+        raise RuntimeError("preview requires unshifted GraspGenX 2F-85 poses")
+    config = (MoveItConfigsBuilder("tewatashi_cell", package_name="tewatashi_moveit_config")
+              .planning_pipelines(pipelines=["pilz_industrial_motion_planner"])
+              .trajectory_execution(file_path="config/moveit_controllers.yaml",
+                                    moveit_manage_controllers=False)
+              .to_moveit_configs().to_dict())
+    config.update(robot_description=description, use_sim_time=True,
+                  allow_trajectory_execution=False, publish_robot_description_semantic=True)
+    return [Node(package="moveit_ros_move_group", executable="move_group",
+                 parameters=[config], output="screen")]
+
+
 def generate_launch_description():
     description_file = PathJoinSubstitution(
         [FindPackageShare("tewatashi_description"), "urdf", "tewatashi_cell.urdf.xacro"])
@@ -127,7 +152,8 @@ def generate_launch_description():
         parameters=[
             PathJoinSubstitution([FindPackageShare("tewatashi_task"), "config", "task.yaml"]),
             {"use_sim_time": True, "home_on_startup": False, "use_fake_hardware": True,
-             "capture_timeout_sec": 120.0},
+             "capture_timeout_sec": 120.0,
+             "grasp_preview": ParameterValue(LaunchConfiguration("grasp_preview"), value_type=bool)},
         ],
         condition=IfCondition(LaunchConfiguration("perception")),
     )
@@ -161,6 +187,9 @@ def generate_launch_description():
             default_value=PathJoinSubstitution(
                 [FindPackageShare("ur_description"), "config", "ur7e", "default_kinematics.yaml"]),
             description="robot calibration (lab_calibration.yaml for mm accuracy)"),
+        DeclareLaunchArgument("grasp_preview", default_value="false",
+                              description="plan approach, grasp and lift without execution"),
+        OpaqueFunction(function=preview_server, args=[robot_description]),
         robot_state_publisher,
         *camera_frames,
         pointcloud,
