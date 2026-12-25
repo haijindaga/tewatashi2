@@ -16,8 +16,8 @@ python3 src/tewatashi2/tools/compare_grasps.py
 ```
 
 Waiting for one replay snapshot が出てから端末 2 を実行する。
-比較スクリプトだけをコピーして使うときは python3 の引数をそのパスにする。
-ビルド済みの認識環境を使う。追加の colcon build は不要。
+録画プレビューと同じ tewatashi_perception.scene_filter を使う。更新後はワークスペースを
+ビルドしてから実行する。プレビューでの自動除外だけなら、この比較ツールは起動不要。
 
 ## 端末 2
 

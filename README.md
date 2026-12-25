@@ -360,8 +360,11 @@ ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=73 ros2 launch tewatashi_bringup replay.launc
 プレビューでは move_group の軌道実行を無効にし、タスクの開始・初期位置への移動も禁止する。
 UR ドライバとグリッパー制御は起動しない。
 
-1. 有効な候補のうち [GraspGenX](https://github.com/NVlabs/GraspGenX/tree/main/client-server)
-   のスコアが最高の 1 件だけを選ぶ。同点なら受信順で先の候補を使う。
+1. [比較ツール](tools/compare_grasps.md)と同じ GraspGenX の `filter_colliding_grasps` を
+   自動実行する。撮影時の対象外の点群と 2F-85 のメッシュを使い、把持姿勢での干渉を調べる
+   （20 mm、環境最大 8192 点、メッシュ 2000 点）。比較ツールの同時起動は不要。
+   通過した候補からスコアが最高の 1 件だけを選ぶ。同点なら受信順で先の候補を使う。
+   全件除外や判定エラーでは計画しない。緑の GraspCandidates は除外前のまま。
    ログの # は元の候補番号。approach は鉛直下向きからの角度、closing は閉じる軸の
    水平面からの傾き。角度は診断用で、選択には使わない。
 2. [MoveIt 2 Humble の Pilz](https://moveit.picknik.ai/humble/doc/examples/pilz_industrial_motion_planner/pilz_industrial_motion_planner.html)
@@ -375,7 +378,8 @@ UR ドライバとグリッパー制御は起動しない。
 tool0 からモデルの根元への変換 preview_tool_to_grasp は、軸が一致すると仮定し、
 URDF の仮 TCP 245 mm から表示用の仮指先長 140 mm を引いた +Z 105 mm。
 推論モデルの実際の指先長と表示が異なる可能性がある。机とグリッパー外形は URDF の
-近似形状。録画点群は障害物として登録せず、指の開閉・接触・持ち上げ後の物体もモデル化していない。
+近似形状。点群フィルタは把持姿勢だけを調べる。MoveIt には録画点群を障害物として登録せず、
+指の開閉・接触・持ち上げ後の物体もモデル化していない。
 実機への転用不可。
 
 ## ハンドアイキャリブレーション（手先カメラの位置を求める）

@@ -11,24 +11,49 @@ DOWN = [0., 0., 0.4, 1., 0., 0., 0.]
 SIDE = [0., 0., 0.4, 0., 2**-0.5, 0., 2**-0.5]
 
 
+def all_clear(rows):
+    return highest_score(rows, collision_check=lambda poses: np.ones(len(poses), dtype=bool),
+                         log=Mock())
+
+
 class PickTest(unittest.TestCase):
+    def test_best_survivor_keeps_original_index(self):
+        rows = [("base_link", .99, SIDE), ("camera", 1., DOWN),
+                ("base_link", .5, DOWN), ("base_link", .7, SIDE)]
+        check = Mock(return_value=[False, True, True])
+        log = Mock()
+        chosen = highest_score(rows, collision_check=check, log=log)
+        self.assertEqual(check.call_args.args[0].shape, (3, 4, 4))
+        self.assertEqual(chosen.index, 4)
+        self.assertIn("KEEP 2, DROP 1", log.call_args.args[0])
+
+    def test_no_fallback_if_blocked_or_filter_fails(self):
+        rows = [("base_link", .9, DOWN), ("base_link", .8, SIDE)]
+        self.assertIsNone(highest_score(rows, collision_check=Mock(return_value=[False, False]),
+                                        log=Mock()))
+        for invalid in ([True], [1, 0]):
+            with self.assertRaises(ValueError):
+                highest_score(rows, collision_check=Mock(return_value=invalid), log=Mock())
+        with self.assertRaises(TimeoutError):
+            highest_score(rows, collision_check=Mock(side_effect=TimeoutError), log=Mock())
+
     def test_filter(self):
         rows = [("camera", 1., DOWN), ("base_link", np.nan, DOWN),
                 ("base_link", 1., [0.] * 7), ("base_link", .4, SIDE),
                 ("base_link", .8, DOWN), ("base_link", .9, [0., 0., .41, -1., 0., 0., 0.])]
-        a = highest_score(rows)
+        a = all_clear(rows)
         self.assertEqual(a.index, 6)
         np.testing.assert_allclose(a.angles(), [0., 0.])
-        self.assertIsNone(highest_score(rows[:3]))
-        self.assertIsNone(highest_score([]))
+        self.assertIsNone(all_clear(rows[:3]))
+        self.assertIsNone(all_clear([]))
 
     def test_tie_keeps_first_without_angle_preference(self):
-        c = highest_score([("base_link", .9, SIDE), ("base_link", .9, DOWN)])
+        c = all_clear([("base_link", .9, SIDE), ("base_link", .9, DOWN)])
         self.assertEqual(c.index, 1)
         np.testing.assert_allclose(c.angles(), [90., 90.])
 
     def test_tool_frame_and_directions(self):
-        c = highest_score([("base_link", .5, SIDE)])
+        c = all_clear([("base_link", .5, SIDE)])
         offset = np.eye(4)
         offset[2, 3] = .105
         pre, grasp, lift = [m[:3, 3] for _, _, m in c.stages(offset)]
@@ -45,7 +70,7 @@ class PickTest(unittest.TestCase):
                 raise ValueError("blocked lift")
             return start + 1, len(calls)
 
-        selected = highest_score([("base_link", .9, DOWN), ("base_link", .7, SIDE)])
+        selected = all_clear([("base_link", .9, DOWN), ("base_link", .7, SIDE)])
         logs = []
         self.assertIsNone(plan_candidate(selected, 0, np.eye(4), plan, logs.append))
         self.assertEqual(selected.index, 1)
@@ -53,7 +78,7 @@ class PickTest(unittest.TestCase):
         self.assertIn("lift NG", logs[0])
 
     def test_complete_plan(self):
-        c = highest_score([("base_link", .5, SIDE), ("base_link", .9, DOWN)])
+        c = all_clear([("base_link", .5, SIDE), ("base_link", .9, DOWN)])
         plan = Mock(side_effect=[(1, "pre"), (2, "grasp"), (3, "lift")])
         self.assertEqual(c.index, 2)
         self.assertEqual(plan_candidate(c, 0, np.eye(4), plan, Mock()),
@@ -63,7 +88,7 @@ class PickTest(unittest.TestCase):
         def blocked(*args):
             raise ValueError("blocked")
 
-        c = highest_score([("base_link", .9, DOWN)])
+        c = all_clear([("base_link", .9, DOWN)])
         self.assertIsNone(plan_candidate(c, 0, np.eye(4), blocked, lambda _: None))
         with self.assertRaises(InterruptedError):
             plan_candidate(c, 0, np.eye(4), Mock(side_effect=InterruptedError), Mock())

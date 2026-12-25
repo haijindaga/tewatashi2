@@ -25,17 +25,27 @@ class Candidate:
         return (("pre", "PTP", pre), ("grasp", "LIN", target), ("lift", "LIN", lift))
 
 
-def highest_score(rows):
-    """Select one valid GraspGenX pose. Input order breaks exact ties."""
-    best = None
+def valid_candidates(rows):
     for index, (frame, score, pose) in enumerate(rows, 1):
         if frame != "base_link" or not np.isfinite([score, *pose]).all():
             continue
         if not 0.999 <= np.linalg.norm(pose[3:]) <= 1.001:
             continue
-        if best is None or score > best.score:
-            best = Candidate(index, score, pose7_to_matrix(pose))
-    return best
+        yield Candidate(index, score, pose7_to_matrix(pose))
+
+
+def highest_score(rows, *, collision_check, log):
+    """Check geometry first. Keep original indices and break ties by input order."""
+    valid = list(valid_candidates(rows))
+    if not valid:
+        return None
+    keep = np.asarray(collision_check(np.stack([c.grasp for c in valid])))
+    if keep.dtype != np.bool_ or keep.shape != (len(valid),):
+        raise ValueError("invalid collision mask")
+    survivors = [c for c, ok in zip(valid, keep) if ok]
+    log(f"衝突フィルタ: 有効 {len(valid)} → KEEP {len(survivors)}, "
+        f"DROP {len(valid) - len(survivors)}")
+    return max(survivors, key=lambda c: c.score, default=None)
 
 
 def plan_candidate(c, start, tool_to_grasp, plan, log):

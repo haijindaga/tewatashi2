@@ -140,7 +140,8 @@ def generate_launch_description():
     perception = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(PathJoinSubstitution(
             [FindPackageShare("tewatashi_bringup"), "launch", "perception.launch.py"])),
-        launch_arguments={"use_sim_time": "true"}.items(),
+        launch_arguments={"use_sim_time": "true",
+                          "graspgenx_root": LaunchConfiguration("graspgenx_root")}.items(),
         condition=IfCondition(LaunchConfiguration("perception")),
     )
     # Task node for the PERCEIVE machine only (no robot: no homing).
@@ -153,6 +154,7 @@ def generate_launch_description():
             PathJoinSubstitution([FindPackageShare("tewatashi_task"), "config", "task.yaml"]),
             {"use_sim_time": True, "home_on_startup": False, "use_fake_hardware": True,
              "capture_timeout_sec": 120.0,
+             "preview_graspgenx_root": LaunchConfiguration("graspgenx_root"),
              "grasp_preview": ParameterValue(LaunchConfiguration("grasp_preview"), value_type=bool)},
         ],
         condition=IfCondition(LaunchConfiguration("perception")),
@@ -187,6 +189,7 @@ def generate_launch_description():
             default_value=PathJoinSubstitution(
                 [FindPackageShare("ur_description"), "config", "ur7e", "default_kinematics.yaml"]),
             description="robot calibration (lab_calibration.yaml for mm accuracy)"),
+        DeclareLaunchArgument("graspgenx_root", default_value="~/GraspGenX"),
         DeclareLaunchArgument("grasp_preview", default_value="false",
                               description="plan approach, grasp and lift without execution"),
         OpaqueFunction(function=preview_server, args=[robot_description]),

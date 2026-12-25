@@ -1,8 +1,14 @@
 """Replay-only YASMIN state. Only calls GetMotionPlan, never ExecuteTrajectory."""
+from pathlib import Path
+import subprocess
 import time
 
 import numpy as np
 import rclpy
+import yaml
+from ament_index_python.packages import get_package_share_directory
+from rclpy.time import Time
+from tf2_ros import Buffer, TransformException, TransformListener
 from geometry_msgs.msg import Point, Pose, Quaternion
 from moveit_msgs.msg import (Constraints, DisplayTrajectory, MoveItErrorCodes,
                              OrientationConstraint, PositionConstraint)
@@ -13,6 +19,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 from yasmin import State
 
 from tewatashi_perception.grasp_utils import gripper_lines, matrix_to_pose7, pose7_to_matrix
+from tewatashi_perception.scene_filter import background, run_filter, to_camera
 from tewatashi_task.motion import MotionError, UR_JOINTS, limit_violations
 from tewatashi_task.pick_plan import highest_score, plan_candidate
 from tewatashi_task.states import ABORTED, CANCELED, SUCCEEDED
@@ -78,6 +85,14 @@ class PickPreview(State):
         if not np.isfinite(offset).all():
             raise ValueError("invalid preview offset")
         self.offset = pose7_to_matrix(offset)
+        self.root = Path(node.declare_parameter("preview_graspgenx_root", "~/GraspGenX")
+                         .value).expanduser().resolve()
+        config = Path(get_package_share_directory("tewatashi_perception")) / "config"
+        cloud = yaml.safe_load((config / "masked_point_cloud.yaml").read_text(encoding="utf-8"))
+        params = cloud["masked_point_cloud"]["ros__parameters"]
+        self.limits = (params["min_depth_m"], params["max_depth_m"])
+        self.buffer = Buffer()
+        self.listener = TransformListener(self.buffer, node)
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.markers = node.create_publisher(MarkerArray, "~/pick_preview", qos)
         self.display = node.create_publisher(DisplayTrajectory, "/display_planned_path", 1)
@@ -104,16 +119,40 @@ class PickPreview(State):
             raise ValueError(f"MoveIt {result.error_code.val}")
         return endpoint(result.trajectory, start), result.trajectory
 
+    def _collision_check(self, poses):
+        node = self.node
+        depth = node.latest_depth
+        if depth is None or node.latest_depth_info is None or node.latest_mask is None:
+            raise ValueError("missing RGB-D snapshot")
+        if any(c.pose.header.stamp != depth.header.stamp for c in node.grasp_candidates):
+            raise ValueError("candidate and snapshot stamps differ")
+        scene = background(depth, node.latest_depth_info, node.latest_mask, self.limits)
+        frames = (depth.header.frame_id, "base_link")
+        stamp = Time.from_msg(depth.header.stamp)
+        if not self.buffer.can_transform(*frames, stamp):
+            node.add_log("静止録画の最新 TF を衝突判定に使用")
+            stamp = Time()
+        tf = self.buffer.lookup_transform(*frames, stamp).transform
+        keep, self.tip = run_filter(self.root, scene, to_camera(poses, tf))
+        return keep
+
     def execute(self, blackboard):
         node = self.node
         if node.get_parameter("grasp.gripper_name").value not in ("", "robotiq_2f_85"):
             node.add_log("プレビューは 2F-85 専用です", error=True)
             return ABORTED
-        chosen = highest_score(map(row, node.grasp_candidates))
         try:
+            try:
+                chosen = highest_score(map(row, node.grasp_candidates),
+                                       collision_check=self._collision_check, log=node.add_log)
+            except (OSError, ValueError, KeyError, RuntimeError, TransformException,
+                    subprocess.SubprocessError) as exc:
+                raise MotionError(f"衝突判定失敗。計画を中止: {exc}") from exc
+            if self.is_canceled():
+                return CANCELED
             if chosen is None:
-                raise MotionError("base_link の有効な候補がありません")
-            node.add_log(f"最高スコア #{chosen.index} のみ録画・仮寸法で計画（実行なし）")
+                raise MotionError("衝突フィルタを通過した有効な候補がありません")
+            node.add_log(f"通過後の最高スコア #{chosen.index} のみ録画・仮寸法で計画（実行なし）")
             if not node._plan_client.wait_for_service(timeout_sec=3.0):
                 raise MotionError("MoveIt の plan_kinematic_path が見つかりません")
             start = node.motion.still_positions()
@@ -145,6 +184,6 @@ class PickPreview(State):
             m.scale.x = 0.005
             m.color.r, m.color.g, m.color.b = [(0., 1., 1.), (1., 0., 1.), (1., 1., 0.)][i]
             m.color.a = 1.0
-            m.points = [Point(x=x, y=y, z=z) for pair in gripper_lines(0.14) for x, y, z in pair]
+            m.points = [Point(x=x, y=y, z=z) for pair in gripper_lines(self.tip) for x, y, z in pair]
             markers.append(m)
         self.markers.publish(MarkerArray(markers=markers))
