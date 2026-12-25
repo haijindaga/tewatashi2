@@ -23,13 +23,15 @@
       <button id="btn-approve" class="big approve">この動作を実行</button>
     </div>
 
-    <div class="row">
+    <div id="motion-buttons" class="row hidden">
       <button id="btn-start" class="big start">スタート</button>
       <button id="btn-home" class="big home">初期位置へ</button>
     </div>
     <button id="btn-perceive" class="perceive" title="今の姿勢のまま、撮影 → 切り出し → 把持候補（ロボットは動かない）">認識だけ（動かない）</button>
 
-    <label class="check">
+    <button id="btn-preview" class="perceive" disabled>再認識＋把持経路を計画（動かない）</button>
+    <small id="legend" class="hidden">RViz の PickPreview　赤＝除外　緑＝通過　黄＝選択（計画成功とは限りません）</small>
+    <label id="approval-option" class="check hidden">
       <input type="checkbox" id="chk-approval" checked>
       動作の前に毎回確認する（実機では外せません）
     </label>

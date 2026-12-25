@@ -81,6 +81,10 @@ class CaptureImage(State):
 
     def execute(self, blackboard):
         ctx = self._ctx
+        if (ctx.node.replay and ctx.latest_image() is not None
+                and ctx.node.latest_depth is not None and ctx.node.latest_depth_info is not None):
+            ctx.log("静止録画の取得済み画像を再利用")
+            return SUCCEEDED
         topic, depth_topic, info_topic = self._topics
         got = {}
         events = {k: threading.Event() for k in ("color", "depth", "info")}

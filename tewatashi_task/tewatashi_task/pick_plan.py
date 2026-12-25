@@ -1,4 +1,4 @@
-"""Geometry and top-score selection for stationary replay, independent of ROS."""
+"""Geometry and top-score selection for stationary observations, independent of ROS."""
 from dataclasses import dataclass
 
 import numpy as np
@@ -34,7 +34,7 @@ def valid_candidates(rows):
         yield Candidate(index, score, pose7_to_matrix(pose))
 
 
-def highest_score(rows, *, collision_check, log):
+def highest_score(rows, *, collision_check, log, show=None):
     """Check geometry first. Keep original indices and break ties by input order."""
     valid = list(valid_candidates(rows))
     if not valid:
@@ -45,7 +45,10 @@ def highest_score(rows, *, collision_check, log):
     survivors = [c for c, ok in zip(valid, keep) if ok]
     log(f"衝突フィルタ: 有効 {len(valid)} → KEEP {len(survivors)}, "
         f"DROP {len(valid) - len(survivors)}")
-    return max(survivors, key=lambda c: c.score, default=None)
+    selected = max(survivors, key=lambda c: c.score, default=None)
+    if show is not None:
+        show(valid, keep, selected)
+    return selected
 
 
 def plan_candidate(c, start, tool_to_grasp, plan, log):

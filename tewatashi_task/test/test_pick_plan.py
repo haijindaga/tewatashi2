@@ -17,6 +17,19 @@ def all_clear(rows):
 
 
 class PickTest(unittest.TestCase):
+    def test_preview_includes_rejections_before_planning(self):
+        rows = [("base_link", .99, SIDE), ("base_link", .5, DOWN)]
+        for mask in ([False, True], [False, False]):
+            show = Mock()
+            chosen = highest_score(rows, collision_check=Mock(return_value=mask),
+                                   log=Mock(), show=show)
+            show.assert_called_once()
+            valid, keep, selected = show.call_args.args
+            self.assertEqual([c.index for c in valid], [1, 2])
+            np.testing.assert_array_equal(keep, mask)
+            self.assertIs(selected, chosen)
+            self.assertIs(selected, valid[1] if mask[1] else None)
+
     def test_best_survivor_keeps_original_index(self):
         rows = [("base_link", .99, SIDE), ("camera", 1., DOWN),
                 ("base_link", .5, DOWN), ("base_link", .7, SIDE)]

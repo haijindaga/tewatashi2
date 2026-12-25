@@ -4,10 +4,11 @@
 
 const host = window.location.hostname || "127.0.0.1";
 const params = new URLSearchParams(window.location.search);
-const ROSBRIDGE_URL = params.get("rosbridge") || `ws://${host}:9090`;
-const VIEWER_URL = params.get("viewer") || `http://${host}:5000`;
+const replay = window.location.port === "8082";
+const ROSBRIDGE_URL = replay ? `ws://${host}:9091` : params.get("rosbridge") || `ws://${host}:9090`;
+const VIEWER_URL = replay ? `http://${host}:5001` : params.get("viewer") || `http://${host}:5000`;
 const NODE = "/tewatashi_task";
-const VIDEO_URL = params.get("video") || `http://${host}:8081`;
+const VIDEO_URL = replay ? `http://${host}:8083` : params.get("video") || `http://${host}:8081`;
 const CAMERA_TOPIC = params.get("camera") || "/camera/camera/color/image_raw";
 
 const $ = (id) => document.getElementById(id);
@@ -32,6 +33,7 @@ function connect() {
   });
   ros.on("close", () => {
     connected = false;
+    lastStatus = null;
     $("conn").textContent = "未接続（再接続を試みています）";
     $("conn").className = "badge off";
     render();
@@ -113,8 +115,14 @@ $("btn-copy").onclick = async () => {
   setTimeout(() => ($("copy-msg").textContent = ""), 4000);
 };
 
+function matchesMode(s) {
+  return s && (replay ? s.mode === "replay" : ["real", "mock"].includes(s.mode));
+}
+
 function call(name, type, request, onDone) {
-  if (!connected) return;
+  if (!connected || (name !== "stop" && !matchesMode(lastStatus))) return;
+  if (replay && !["preview", "perceive", "stop"].includes(name)) return;
+  if (name === "stop" && lastStatus && !matchesMode(lastStatus)) return;
   const srv = new ROSLIB.Service({ ros, name: `${NODE}/${name}`, serviceType: type });
   srv.callService(
     new ROSLIB.ServiceRequest(request),
@@ -138,25 +146,34 @@ function flash(text) {
 
 function render() {
   const s = lastStatus;
-  const ok = connected && s !== null;
+  const ok = connected && matchesMode(s);
   const busy = ok && s.busy;
 
-  $("btn-stop").disabled = !connected;
-  $("btn-start").disabled = !ok || busy;
-  $("btn-home").disabled = !ok || busy;
-  $("btn-perceive").disabled = !ok || busy;
-  $("chk-approval").disabled = !ok || s.mode === "real";
+  const ready = ok && !busy && (!replay || s.snapshot_ready);
+  $("motion-buttons").classList.toggle("hidden", replay || !ok);
+  $("approval-option").classList.toggle("hidden", replay || !ok);
+  $("btn-stop").disabled = !connected || (!!s && !ok);
+  $("btn-start").disabled = replay || !ok || busy;
+  $("btn-home").disabled = replay || !ok || busy;
+  $("btn-perceive").disabled = !ready;
+  $("btn-preview").disabled = !ready || !s.can_preview;
+  $("legend").classList.toggle("hidden", !ok || !s.can_preview);
+  $("chk-approval").disabled = replay || !ok || s.mode === "real";
+  $("btn-approve").disabled = replay || !ok || !s.waiting_approval;
+  $("approval").classList.toggle("hidden", $("btn-approve").disabled);
+  if (!ok) {
+    $("mode").textContent = s ? "接続先のモード不一致" : "状態待ち";
+    return;
+  }
 
-  if (!ok) return;
-
-  $("mode").textContent = s.mode === "real" ? "実機" : "模擬ハードウェア";
+  $("mode").textContent = replay ? "録画（移動不可）" : s.mode === "real" ? "実機" : "模擬ハードウェア";
   $("mode").className = "badge " + (s.mode === "real" ? "real" : "mock");
   $("chk-approval").checked = s.require_approval;
   $("task").textContent = s.task || "-";
   $("state").textContent = s.state || "-";
   $("result").textContent = s.last_result || "-";
 
-  $("approval").classList.toggle("hidden", !s.waiting_approval);
+
   $("approval-text").textContent = s.approval_text;
 
   const log = $("log");
@@ -173,6 +190,7 @@ $("btn-stop").onclick = () => trigger("stop");
 $("btn-start").onclick = () => trigger("start");
 $("btn-home").onclick = () => trigger("home");
 $("btn-perceive").onclick = () => trigger("perceive");
+$("btn-preview").onclick = () => trigger("preview");
 $("btn-approve").onclick = () => trigger("approve");
 $("chk-approval").onchange = (e) =>
   call("set_require_approval", "std_srvs/srv/SetBool", { data: e.target.checked }, (res) => {

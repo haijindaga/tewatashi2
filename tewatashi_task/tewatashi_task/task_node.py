@@ -7,6 +7,7 @@ Started once (from tewatashi_bringup) and then driven by the operator:
   ~/home    std_srvs/Trigger  return to the observation pose (only when idle)
   ~/perceive std_srvs/Trigger capture -> SAM3 -> grasp candidates, no motion
                               (also usable with rosbag replay)
+  ~/preview std_srvs/Trigger recognition + collision filter + planning only
   ~/approve std_srvs/Trigger  approve the motion that is waiting
   ~/set_require_approval std_srvs/SetBool
                               ask before every motion (cannot be turned off on
@@ -26,6 +27,7 @@ import time
 import rclpy
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.action import ActionClient
+from rclpy.clock import Clock, ClockType
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
@@ -166,7 +168,11 @@ class TaskNode(Node):
         self.declare_parameter("grasp.num_grasps", 200)
         self.declare_parameter("grasp.confidence_threshold", -1.0)
         self.declare_parameter("grasp.top_k", 100)
-        self.preview = self.declare_parameter("grasp_preview", False).value
+        self.replay = self.declare_parameter("replay_mode", False).value
+        replay_preview = self.declare_parameter("grasp_preview", False).value
+        if replay_preview and not self.replay:
+            raise ValueError("grasp_preview requires replay_mode")
+        self.preview = self.declare_parameter("enable_pick_preview", False).value or replay_preview
         self.declare_parameter("target_object", "hammer")
         self.declare_parameter("pose_names", ["home"])
         # Poses are joint angles in RADIANS (task.yaml). Declared with dynamic
@@ -178,9 +184,9 @@ class TaskNode(Node):
 
         p = self.get_parameter
         self.fake = p("use_fake_hardware").value
-        if self.preview and (not self.fake or p("home_on_startup").value
-                             or not p("use_sim_time").value):
-            raise ValueError("grasp_preview requires replay with no startup motion")
+        if self.replay and (not self.fake or p("home_on_startup").value
+                            or not p("use_sim_time").value):
+            raise ValueError("replay requires simulated time, fake hardware and no startup motion")
         self.require_approval = bool(p("require_approval").value)
         if not self.fake and not self.require_approval:
             self.get_logger().warn("require_approval is forced to true on real hardware")
@@ -223,12 +229,15 @@ class TaskNode(Node):
         self.task_sm = self._build_task_sm(topics)
         self.home_sm = self._build_home_sm()
         self.perceive_sm = self._build_perceive_sm(topics)
+        self.preview_sm = self._build_perceive_sm(topics, plan=True) if self.preview else None
         self._viewers = [
             YasminViewerPub(self.task_sm, "TASK", node=self),
             YasminViewerPub(self.home_sm, "HOME", node=self),
             YasminViewerPub(self.perceive_sm, "PERCEIVE", node=self),
         ]
 
+        if self.preview:
+            self._viewers.append(YasminViewerPub(self.preview_sm, "PREVIEW", node=self))
         status_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self._status_pub = self.create_publisher(String, "~/status", status_qos)
         srv_group = MutuallyExclusiveCallbackGroup()
@@ -236,15 +245,18 @@ class TaskNode(Node):
         self.create_service(Trigger, "~/stop", self._on_stop, callback_group=srv_group)
         self.create_service(Trigger, "~/home", self._on_home, callback_group=srv_group)
         self.create_service(Trigger, "~/perceive", self._on_perceive, callback_group=srv_group)
+        self.create_service(Trigger, "~/preview", self._on_preview, callback_group=srv_group)
         self.create_service(Trigger, "~/approve", self._on_approve, callback_group=srv_group)
         self.create_service(
             SetBool, "~/set_require_approval", self._on_set_approval, callback_group=srv_group
         )
-        self.create_timer(0.5, self.publish_status, callback_group=srv_group)
+        # Republish for a browser connecting after /clock stops at the end of a bag.
+        self._status_clock = Clock(clock_type=ClockType.STEADY_TIME)
+        self.create_timer(0.5, self.publish_status, callback_group=srv_group, clock=self._status_clock)
         # Startup readiness and plan-only requests during replay.
         self._plan_client = self.create_client(GetMotionPlan, "plan_kinematic_path")
 
-        mode = "模擬ハードウェア" if self.fake else "実機"
+        mode = "録画" if self.replay else ("模擬ハードウェア" if self.fake else "実機")
         self.add_log(f"起動しました（{mode}、速度 {p('velocity_scaling').value:.0%}）")
         for text in pose_errors:
             self.add_log(text, error=True)
@@ -282,48 +294,34 @@ class TaskNode(Node):
             "GO_HOME", MoveToPose(self.ctx, "home"),
             transitions={SUCCEEDED: "CAPTURE", ABORTED: FAILED, CANCELED: CANCELED},
         )
-        sm.add_state(
-            "CAPTURE", CaptureImage(self.ctx, *topics),
-            transitions={SUCCEEDED: "SEGMENT", NO_CAMERA: DONE, CANCELED: CANCELED},
-        )
-        sm.add_state(
-            "SEGMENT", SegmentObject(self.ctx),
-            transitions={SUCCEEDED: "GRASPS", NOT_FOUND: DONE,
-                         ABORTED: FAILED, CANCELED: CANCELED},
-        )
-        # Part estimation, grasp selection, decision (carry directly / place
-        # and regrasp) and handover states will be inserted after GRASPS.
-        sm.add_state(
-            "GRASPS", GenerateGraspCandidates(self.ctx),
-            transitions={SUCCEEDED: DONE, NOT_FOUND: DONE,
-                         ABORTED: FAILED, CANCELED: CANCELED},
-        )
+        self._add_perception(sm, topics, missing=DONE)
         sm.set_sigint_handler(False)
         return sm
 
-    def _build_perceive_sm(self, topics):
-        """Perception only (no motion): for checking at the current pose and
-        for rosbag replay."""
-        sm = StateMachine(outcomes=[DONE, FAILED, CANCELED])
+    def _add_perception(self, sm, topics, *, missing, plan=False):
         sm.add_state(
             "CAPTURE", CaptureImage(self.ctx, *topics),
-            transitions={SUCCEEDED: "SEGMENT", NO_CAMERA: FAILED, CANCELED: CANCELED},
+            transitions={SUCCEEDED: "SEGMENT", NO_CAMERA: missing, CANCELED: CANCELED},
         )
         sm.add_state(
             "SEGMENT", SegmentObject(self.ctx),
-            transitions={SUCCEEDED: "GRASPS", NOT_FOUND: FAILED,
+            transitions={SUCCEEDED: "GRASPS", NOT_FOUND: missing,
                          ABORTED: FAILED, CANCELED: CANCELED},
         )
         sm.add_state(
             "GRASPS", GenerateGraspCandidates(self.ctx),
-            transitions={SUCCEEDED: "PREVIEW" if self.preview else DONE, NOT_FOUND: FAILED,
+            transitions={SUCCEEDED: "PLAN" if plan else DONE, NOT_FOUND: missing,
                          ABORTED: FAILED, CANCELED: CANCELED},
         )
-        if self.preview:
+        if plan:
             from tewatashi_task.pick_preview import PickPreview
             self.pick_preview = PickPreview(self)
-            sm.add_state("PREVIEW", self.pick_preview,
+            sm.add_state("PLAN", self.pick_preview,
                          transitions={SUCCEEDED: DONE, ABORTED: FAILED, CANCELED: CANCELED})
+
+    def _build_perceive_sm(self, topics, *, plan=False):
+        sm = StateMachine(outcomes=[DONE, FAILED, CANCELED])
+        self._add_perception(sm, topics, missing=FAILED, plan=plan)
         sm.set_sigint_handler(False)
         return sm
 
@@ -338,8 +336,10 @@ class TaskNode(Node):
 
     # ---------------------------------------------------------------- running
     def _run(self, name, sm):
-        if self.preview and sm is not self.perceive_sm:
-            return False, "録画プレビュー中は認識のみ利用できます"
+        if sm is None:
+            return False, "把持計画が無効です"
+        if self.replay and sm is not self.perceive_sm and sm is not self.preview_sm:
+            return False, "録画中は認識・計画のみ利用できます"
         with self._lock:
             if self._worker is not None and self._worker.is_alive():
                 return False, f"実行中です（{self._running_name}）。先に停止してください"
@@ -388,6 +388,10 @@ class TaskNode(Node):
         res.success, res.message = self._run("HOME", self.home_sm)
         return res
 
+    def _on_preview(self, _req, res):
+        res.success, res.message = self._run("PREVIEW", self.preview_sm)
+        return res
+
     def _on_perceive(self, _req, res):
         res.success, res.message = self._run("PERCEIVE", self.perceive_sm)
         return res
@@ -413,15 +417,15 @@ class TaskNode(Node):
     def _on_stop(self, _req, res):
         with self._lock:
             sm = self._running_sm
-        if not self.preview:
+        if not self.replay:
             self.motion.stop()
         if sm is not None:
             sm.cancel_state_machine()
-            self.add_log("録画プレビューを中止しました" if self.preview else
+            self.add_log("録画プレビューを中止しました" if self.replay else
                          "停止しました。やり直すときは、周囲と現在の姿勢を確認して「スタート」")
             res.message = "停止しました"
         else:
-            res.message = ("実行中のものはありません" if self.preview else
+            res.message = ("実行中のものはありません" if self.replay else
                            "実行中のものはありません（念のため停止指令は送りました）")
         res.success = True
         return res
@@ -435,6 +439,9 @@ class TaskNode(Node):
         return res
 
     def _on_set_approval(self, req, res):
+        if self.replay:
+            res.success, res.message = False, "録画中は承認設定を変更できません"
+            return res
         if not req.data and not self.fake:
             res.success, res.message = False, "実機では確認を外せません"
             return res
@@ -465,7 +472,9 @@ class TaskNode(Node):
         with self._lock:
             sm = self._running_sm
             status = {
-                "mode": "mock" if self.fake else "real",
+                "mode": "replay" if self.replay else ("mock" if self.fake else "real"),
+                "can_preview": self.preview,
+                "snapshot_ready": self.latest_image is not None and self.latest_depth is not None,
                 "busy": sm is not None,
                 "task": self._running_name,
                 "state": sm.get_current_state() if sm is not None else "",
@@ -488,7 +497,7 @@ def main():
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
-        if not node.preview:
+        if not node.replay:
             node.motion.stop()
         with node._lock:
             sm = node._running_sm

@@ -21,7 +21,7 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, TimerAction
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import EnvironmentVariable, LaunchConfiguration, PathJoinSubstitution
@@ -104,7 +104,9 @@ def generate_launch_description():
         output="screen",
         parameters=[
             os.path.join(task, "config", "task.yaml"),
-            {"use_fake_hardware": ParameterValue(use_fake, value_type=bool)},
+            {"use_fake_hardware": ParameterValue(use_fake, value_type=bool),
+             "enable_pick_preview": ParameterValue(LaunchConfiguration("use_perception"), value_type=bool),
+             "preview_graspgenx_root": LaunchConfiguration("graspgenx_root")},
         ],
     )
     # Perception (SAM3, object point cloud, GraspGenX). Python nodes run with
@@ -120,34 +122,13 @@ def generate_launch_description():
         }.items(),
         condition=IfCondition(LaunchConfiguration("use_perception")),
     )
-    viewer = Node(
-        package="yasmin_viewer",
-        executable="yasmin_viewer_node",
-        parameters=[{"host": "127.0.0.1", "port": 5000}],
-    )
-    # Streams ROS images to the operator panel (MJPEG over HTTP).
-    video = Node(
-        package="web_video_server",
-        executable="web_video_server",
-        parameters=[{"address": "127.0.0.1", "port": 8081}],
-    )
-    rosbridge = Node(
-        package="rosbridge_server",
-        executable="rosbridge_websocket",
-        parameters=[{"address": "127.0.0.1", "port": 9090}],
-    )
-    panel_server = ExecuteProcess(
-        cmd=["python3", "-m", "tewatashi_task.panel_server", "--port", panel_port,
-             "--bind", "127.0.0.1", "--directory", os.path.join(task, "web")],
-    )
-    browser = TimerAction(
-        period=6.0,
-        actions=[ExecuteProcess(
-            cmd=["xdg-open", ["http://127.0.0.1:", panel_port]],
-            condition=IfCondition(LaunchConfiguration("open_browser")),
-        )],
+    panel = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(os.path.join(
+            get_package_share_directory("tewatashi_bringup"), "launch", "panel.launch.py")),
+        launch_arguments={"panel_port": panel_port, "open_browser": LaunchConfiguration("open_browser"),
+                          "panel_replay": "false"}.items(),
     )
 
     return LaunchDescription(
-        args + [driver, move_group, rviz, camera, pointcloud, task_node, perception_nodes, viewer, video, rosbridge, panel_server, browser]
+        args + [driver, move_group, rviz, camera, pointcloud, task_node, perception_nodes, panel]
     )

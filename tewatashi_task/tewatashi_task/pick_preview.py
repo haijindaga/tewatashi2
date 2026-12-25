@@ -1,4 +1,4 @@
-"""Replay-only YASMIN state. Only calls GetMotionPlan, never ExecuteTrajectory."""
+"""Plan-only YASMIN state. Only calls GetMotionPlan, never ExecuteTrajectory."""
 from pathlib import Path
 import subprocess
 import time
@@ -8,6 +8,7 @@ import rclpy
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from rclpy.time import Time
+from rclpy.duration import Duration
 from tf2_ros import Buffer, TransformException, TransformListener
 from geometry_msgs.msg import Point, Pose, Quaternion
 from moveit_msgs.msg import (Constraints, DisplayTrajectory, MoveItErrorCodes,
@@ -77,7 +78,7 @@ def endpoint(trajectory, start):
 class PickPreview(State):
     def __init__(self, node):
         super().__init__([SUCCEEDED, ABORTED, CANCELED])
-        self.set_description("Replay: plan only, no gripper or arm commands")
+        self.set_description("Stationary scene: plan only, no gripper or arm commands")
         self.node = node
         # Approximate URDF TCP depth minus GraspGenX viewer fallback depth.
         offset = node.declare_parameter("preview_tool_to_grasp",
@@ -91,7 +92,12 @@ class PickPreview(State):
         cloud = yaml.safe_load((config / "masked_point_cloud.yaml").read_text(encoding="utf-8"))
         params = cloud["masked_point_cloud"]["ros__parameters"]
         self.limits = (params["min_depth_m"], params["max_depth_m"])
-        self.buffer = Buffer()
+        # Keep the capture-time transform across the two inference stages.
+        self.buffer = Buffer(cache_time=Duration(seconds=360.0))
+        model = yaml.safe_load((config / "graspgenx.yaml").read_text(encoding="utf-8"))
+        settings = model["graspgenx_generate_grasp_node"]["ros__parameters"]
+        self.compatible = (settings["grasp_pose_tool"] == [0, 0, 0, 0, 0, 0, 1]
+                           and settings["default_gripper_name"] == "robotiq_2f_85")
         self.listener = TransformListener(self.buffer, node)
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.markers = node.create_publisher(MarkerArray, "~/pick_preview", qos)
@@ -129,7 +135,7 @@ class PickPreview(State):
         scene = background(depth, node.latest_depth_info, node.latest_mask, self.limits)
         frames = (depth.header.frame_id, "base_link")
         stamp = Time.from_msg(depth.header.stamp)
-        if not self.buffer.can_transform(*frames, stamp):
+        if node.replay and not self.buffer.can_transform(*frames, stamp):
             node.add_log("静止録画の最新 TF を衝突判定に使用")
             stamp = Time()
         tf = self.buffer.lookup_transform(*frames, stamp).transform
@@ -138,13 +144,14 @@ class PickPreview(State):
 
     def execute(self, blackboard):
         node = self.node
-        if node.get_parameter("grasp.gripper_name").value not in ("", "robotiq_2f_85"):
-            node.add_log("プレビューは 2F-85 専用です", error=True)
+        if not self.compatible or node.get_parameter("grasp.gripper_name").value not in ("", "robotiq_2f_85"):
+            node.add_log("プレビューには 2F-85 と未補正の把持姿勢が必要です", error=True)
             return ABORTED
         try:
             try:
                 chosen = highest_score(map(row, node.grasp_candidates),
-                                       collision_check=self._collision_check, log=node.add_log)
+                                       collision_check=self._collision_check, log=node.add_log,
+                                       show=self._show_candidates)
             except (OSError, ValueError, KeyError, RuntimeError, TransformException,
                     subprocess.SubprocessError) as exc:
                 raise MotionError(f"衝突判定失敗。計画を中止: {exc}") from exc
@@ -152,12 +159,12 @@ class PickPreview(State):
                 return CANCELED
             if chosen is None:
                 raise MotionError("衝突フィルタを通過した有効な候補がありません")
-            node.add_log(f"通過後の最高スコア #{chosen.index} のみ録画・仮寸法で計画（実行なし）")
+            node.add_log(f"通過後の最高スコア #{chosen.index} のみ仮寸法で計画（実行なし）")
             if not node._plan_client.wait_for_service(timeout_sec=3.0):
                 raise MotionError("MoveIt の plan_kinematic_path が見つかりません")
             start = node.motion.still_positions()
             if limit_violations(UR_JOINTS, start):
-                raise MotionError("録画開始姿勢が関節制限外です")
+                raise MotionError("計画開始姿勢が関節制限外です")
             trajectories = plan_candidate(chosen, start, self.offset, self._plan, node.add_log)
             if self.is_canceled():
                 return CANCELED
@@ -167,7 +174,7 @@ class PickPreview(State):
             msg.trajectory_start.joint_state.name = UR_JOINTS
             msg.trajectory_start.joint_state.position = start
             self.display.publish(msg)
-            self._draw(chosen)
+            self._draw_path(chosen)
             return SUCCEEDED
         except InterruptedError:
             return CANCELED
@@ -175,15 +182,35 @@ class PickPreview(State):
             node.add_log(str(exc), error=True)
             return ABORTED
 
-    def _draw(self, chosen):
-        markers = []
-        for i, (_, _, target) in enumerate(chosen.stages(self.offset)):
-            m = Marker(ns="pick", id=i, type=Marker.LINE_LIST)
-            m.header.frame_id = "base_link"
-            m.pose = pose(target @ self.offset)
-            m.scale.x = 0.005
-            m.color.r, m.color.g, m.color.b = [(0., 1., 1.), (1., 0., 1.), (1., 1., 0.)][i]
-            m.color.a = 1.0
-            m.points = [Point(x=x, y=y, z=z) for pair in gripper_lines(self.tip) for x, y, z in pair]
-            markers.append(m)
+    def _marker(self, ns, index, matrix, color, width):
+        m = Marker(ns=ns, id=index, type=Marker.LINE_LIST)
+        m.header.frame_id = "base_link"
+        m.pose = pose(matrix)
+        m.scale.x = width
+        m.color.r, m.color.g, m.color.b = color
+        m.color.a = 1.0
+        m.points = [Point(x=x, y=y, z=z) for pair in gripper_lines(self.tip) for x, y, z in pair]
+        return m
+
+    def _show_candidates(self, candidates, keep, selected):
+        if self.is_canceled():
+            raise InterruptedError
+        self.filtered = [Marker(action=Marker.DELETEALL)]
+        for c, ok in zip(candidates, keep):
+            if c is selected:
+                ns, color, width = "selected", (1., .86, 0.), .008
+            elif ok:
+                ns, color, width = "keep", (.1, .9, .3), .004
+            else:
+                ns, color, width = "drop", (1., .1, .1), .004
+            self.filtered.append(self._marker(ns, c.index, c.grasp, color, width))
+        # Publish before IK so failed candidates can be inspected as well.
+        self.markers.publish(MarkerArray(markers=self.filtered))
+
+    def _draw_path(self, chosen):
+        markers = list(self.filtered)
+        for i, (stage, _, target) in enumerate(chosen.stages(self.offset)):
+            if stage != "grasp":  # already yellow
+                color = (0., 1., 1.) if stage == "pre" else (1., .4, 1.)
+                markers.append(self._marker(stage, i, target @ self.offset, color, .005))
         self.markers.publish(MarkerArray(markers=markers))

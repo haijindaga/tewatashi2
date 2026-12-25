@@ -18,7 +18,7 @@ No robot, no driver. Optional MoveIt planning only (grasp_preview:=true).
 
   - perception:=true also starts the perception nodes (SAM3, object point
     cloud, GraspGenX) and the task node without motion, requests
-    /tewatashi_task/perceive after 8 s, and plays the bag once after 20 s
+    /tewatashi_task/perceive (or /preview for grasp_preview) after 8 s, and plays the bag once after 20 s
     (no loop: a looping short bag makes time jump back and RViz reset
     constantly). CAPTURE waits up to 120 s for the first image.
 
@@ -144,7 +144,13 @@ def generate_launch_description():
                           "graspgenx_root": LaunchConfiguration("graspgenx_root")}.items(),
         condition=IfCondition(LaunchConfiguration("perception")),
     )
-    # Task node for the PERCEIVE machine only (no robot: no homing).
+    panel = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(PathJoinSubstitution(
+            [FindPackageShare("tewatashi_bringup"), "launch", "panel.launch.py"])),
+        launch_arguments={"panel_replay": "true",
+                          "open_browser": LaunchConfiguration("open_browser")}.items(),
+        condition=IfCondition(LaunchConfiguration("panel")),
+    )
     task_node = Node(
         package="tewatashi_task",
         executable="task_node",
@@ -153,17 +159,21 @@ def generate_launch_description():
         parameters=[
             PathJoinSubstitution([FindPackageShare("tewatashi_task"), "config", "task.yaml"]),
             {"use_sim_time": True, "home_on_startup": False, "use_fake_hardware": True,
-             "capture_timeout_sec": 120.0,
+             "capture_timeout_sec": 120.0, "replay_mode": True,
              "preview_graspgenx_root": LaunchConfiguration("graspgenx_root"),
              "grasp_preview": ParameterValue(LaunchConfiguration("grasp_preview"), value_type=bool)},
         ],
         condition=IfCondition(LaunchConfiguration("perception")),
     )
+    def auto_request(context):
+        service = "preview" if IfCondition(LaunchConfiguration("grasp_preview")).evaluate(context) else "perceive"
+        return [ExecuteProcess(
+            cmd=["ros2", "service", "call", f"/tewatashi_task/{service}", "std_srvs/srv/Trigger"],
+            output="screen")]
+
     perceive_request = TimerAction(
         period=8.0,
-        actions=[ExecuteProcess(
-            cmd=["ros2", "service", "call", "/tewatashi_task/perceive", "std_srvs/srv/Trigger"],
-            output="screen")],
+        actions=[OpaqueFunction(function=auto_request)],
         condition=IfCondition(LaunchConfiguration("perception")),
     )
 
@@ -189,6 +199,8 @@ def generate_launch_description():
             default_value=PathJoinSubstitution(
                 [FindPackageShare("ur_description"), "config", "ur7e", "default_kinematics.yaml"]),
             description="robot calibration (lab_calibration.yaml for mm accuracy)"),
+        DeclareLaunchArgument("panel", default_value=LaunchConfiguration("perception")),
+        DeclareLaunchArgument("open_browser", default_value="true"),
         DeclareLaunchArgument("graspgenx_root", default_value="~/GraspGenX"),
         DeclareLaunchArgument("grasp_preview", default_value="false",
                               description="plan approach, grasp and lift without execution"),
@@ -198,6 +210,7 @@ def generate_launch_description():
         pointcloud,
         perception,
         task_node,
+        panel,
         perceive_request,
         rviz,
         OpaqueFunction(function=bag_player),

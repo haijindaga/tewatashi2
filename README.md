@@ -355,6 +355,14 @@ ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=73 ros2 launch tewatashi_bringup replay.launc
   kinematics_params_file:="$PWD/calibration/lab_calibration.yaml"
 ```
 
+録画では `perception:=true` で [操作パネル](http://127.0.0.1:8082) も開く。
+不要なら `panel:=false`。初回は自動処理を待つ。その後は取得済みの RGB・深度を再利用し、
+「認識だけ」で候補生成まで、「再認識＋把持経路を計画」で再推論から経路計画まで行う。
+再推論で候補番号やスコアは変わりうる。録画の計画には `grasp_preview:=true` が必要。
+通常起動（既定 8080）でも `use_perception:=true` で同じ二つの操作を使える。
+通常起動時は毎回撮影する。スタート・初期位置への移動は従来どおり別操作。
+計画ボタンは把持動作を実行しない。通常起動そのものには起動時の移動設定があるので注意。
+
 静止した対象とアームの録画専用。認識後の直近の静止関節角を使うため、移動中の録画には使えない。
 画像とロボットの時刻を同期して動く対象を追う機能はない。通常の replay では計画しない。
 プレビューでは move_group の軌道実行を無効にし、タスクの開始・初期位置への移動も禁止する。
@@ -364,13 +372,15 @@ UR ドライバとグリッパー制御は起動しない。
    自動実行する。撮影時の対象外の点群と 2F-85 のメッシュを使い、把持姿勢での干渉を調べる
    （20 mm、環境最大 8192 点、メッシュ 2000 点）。比較ツールの同時起動は不要。
    通過した候補からスコアが最高の 1 件だけを選ぶ。同点なら受信順で先の候補を使う。
-   全件除外や判定エラーでは計画しない。緑の GraspCandidates は除外前のまま。
+   全件除外や判定エラーでは計画しない。RViz で除外前の緑線 GraspCandidates をオフにし、
+   PickPreview を見る。赤（drop）は除外、緑（keep）は通過、黄（selected）は選択。
+   逆運動学に失敗しても表示は残る。赤を隠すには Namespaces で drop をオフにする。
    ログの # は元の候補番号。approach は鉛直下向きからの角度、closing は閉じる軸の
    水平面からの傾き。角度は診断用で、選択には使わない。
 2. [MoveIt 2 Humble の Pilz](https://moveit.picknik.ai/humble/doc/examples/pilz_industrial_motion_planner/pilz_industrial_motion_planner.html)
    で接近軸に沿って 7 cm 手前まで PTP、把持位置まで LIN、鉛直上に 10 cm LIN。
    各終点を次の始点とする。どの区間で失敗しても別候補は試さず終了する。
-3. 全区間が成立した場合に RViz の PickPreview に水色・紫・黄色の順で表示する。
+3. 全区間が成立した場合、黄色の把持姿勢に加えて手前を水色、持ち上げ後を紫で表示する。
    3 区間の軌道は /display_planned_path に配信。失敗時は pre / grasp / lift と
    MoveIt のエラーコード等が端末に出る。全候補の不可能性を証明するものではない。
 
